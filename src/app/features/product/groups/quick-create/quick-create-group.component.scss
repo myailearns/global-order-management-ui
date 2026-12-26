@@ -436,6 +436,44 @@
   gap: 0.5rem;
 }
 
+.attribute-group__badge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: rgba(14, 116, 144, 0.12);
+  color: #0e7490;
+
+  &--filter {
+    background: rgba(100, 116, 139, 0.14);
+    color: #475569;
+  }
+}
+
+.attribute-group__config {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.attribute-group__config-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.8125rem;
+  color: #334155;
+}
+
+.attribute-group__default {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+}
+
 .attribute-group__empty {
   margin: 0;
   font-size: 0.875rem;

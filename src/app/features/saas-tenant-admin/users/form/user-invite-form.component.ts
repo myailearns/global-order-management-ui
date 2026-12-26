@@ -128,12 +128,19 @@ export class UserInviteFormComponent implements OnInit, OnChanges {
 
     this.service.createUser(requestPayload as CreateUserRequest)
       .pipe(
-        switchMap((createdUser) => this.service.replaceUserRoles(createdUser._id, roleIds)),
-        map(() => null),
+        switchMap((createdUser) =>
+          this.service.replaceUserRoles(createdUser._id, roleIds).pipe(
+            map(() => createdUser.welcomeEmailSent !== false),
+          ),
+        ),
       )
       .subscribe({
-        next: () => {
-          this.toast.success(this.translate.instant('saas.admin.users.msg_create_success'));
+        next: (welcomeEmailSent) => {
+          if (welcomeEmailSent) {
+            this.toast.success(this.translate.instant('saas.admin.users.msg_create_success'));
+          } else {
+            this.toast.warning('User created, but the invitation email could not be sent. Check email configuration.');
+          }
           this.afterSaveSuccess();
         },
         error: (err) => this.handleSubmitError(err, true),

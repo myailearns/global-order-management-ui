@@ -3,6 +3,9 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 
 import { environment } from '../../../../environments/environment';
+import type { AttributeBehaviorFlags } from '../../master/attributes/attributes.service';
+
+export type GroupAttributeOverride = Partial<AttributeBehaviorFlags> & { attributeKey: string };
 
 export interface PaginationMeta {
   page: number;
@@ -25,6 +28,19 @@ export interface ApiSuccess<T> {
   success: boolean;
   message?: string;
   data: T;
+}
+
+export type ProductDisplayMode = 'SHOW_ONLY_PRODUCT_GROUP' | 'SHOW_ONLY_PRIMARY_PRODUCTS' | 'SHOW_ALL_VARIANTS';
+export type BarcodeValueSource = 'VENBUZ_GENERATED' | 'SKU' | 'MANUAL';
+
+export interface GroupDefaultSelection {
+  attributeId: string;
+  valueId: string;
+}
+
+export interface GroupDefaultMeasure {
+  quantity: number;
+  unitId: string;
 }
 
 export interface Category {
@@ -96,6 +112,7 @@ export interface Group {
   _id: string;
   name: string;
   description?: string;
+  barcodeValueSourceOverride?: BarcodeValueSource | null;
   groupType?: 'MEASURED' | 'ATTRIBUTE' | 'HYBRID';
   categoryId: string;
   quantity: number;
@@ -108,6 +125,17 @@ export interface Group {
     label: string;
     values: string[];
   }>;
+  productAttributes?: Array<{
+    key: string;
+    label: string;
+    values: string[];
+  }>;
+  attributeOverrides?: GroupAttributeOverride[];
+  productDisplayMode?: ProductDisplayMode;
+  primaryAttributeIds?: string[];
+  defaultSelection?: GroupDefaultSelection[];
+  defaultMeasure?: GroupDefaultMeasure | null;
+  defaultVariantId?: string | null;
   formula: {
     sellingPrice: string;
     anchorPrice: string;
@@ -207,6 +235,7 @@ export interface GroupVariantGenerationPreview {
 export interface GroupPayload {
   name: string;
   description?: string;
+  barcodeValueSourceOverride?: BarcodeValueSource | null;
   groupType?: 'MEASURED' | 'ATTRIBUTE' | 'HYBRID';
   createDefaultVariant?: boolean;
   defaultVariant?: {
@@ -223,6 +252,12 @@ export interface GroupPayload {
     label: string;
     values: string[];
   }>;
+  attributeOverrides?: GroupAttributeOverride[];
+  productDisplayMode?: ProductDisplayMode;
+  primaryAttributeIds?: string[];
+  defaultSelection?: GroupDefaultSelection[];
+  defaultMeasure?: GroupDefaultMeasure | null;
+  defaultVariantId?: string | null;
   formula: {
     sellingPrice: string;
     anchorPrice: string;
@@ -450,6 +485,9 @@ export class GroupsService {
       baseUnitId?: string; 
       taxProfileId?: string;
       groupType?: string;
+      productDisplayMode?: ProductDisplayMode;
+      primaryAttributeIds?: string[];
+      defaultSelection?: GroupDefaultSelection[];
     }): Observable<any> {
     return this.http.post<any>(`${this.groupsUrl}/quick-create/preview`, payload);
   }
@@ -465,7 +503,12 @@ export class GroupsService {
       taxProfileId?: string; 
       groupType?: string; 
       allowedUnitIds?: string[]; 
-      createDefaultVariant?: boolean 
+      createDefaultVariant?: boolean;
+      productDisplayMode?: ProductDisplayMode;
+      primaryAttributeIds?: string[];
+      defaultSelection?: GroupDefaultSelection[];
+      defaultMeasure?: GroupDefaultMeasure | null;
+      defaultVariantId?: string | null;
     }): Observable<ApiSuccess<Group>> {
     return this.http.post<ApiSuccess<Group>>(`${this.groupsUrl}/quick-create`, payload);
   }

@@ -43,6 +43,41 @@
   background: theme.get-background(standard);
 }
 
+.variant-barcode-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: theme.get-gap(sm);
+  margin-bottom: theme.get-spacing(sm);
+  padding-bottom: theme.get-spacing(sm);
+  border-bottom: theme.get-border-size(hairline) solid theme.get-border(light);
+
+  p {
+    margin: theme.get-spacing(xxs) 0 0;
+    color: theme.get-text(default-light);
+  }
+}
+
+.variant-form__barcode-summary {
+  display: grid;
+  gap: theme.get-gap(xxs);
+  padding: theme.get-spacing(sm);
+  border-radius: theme.get-radius(sm);
+  background: theme.get-background(info);
+
+  span,
+  small {
+    color: theme.get-text(default-light);
+  }
+}
+
+@include theme.breakpoint-down(sm) {
+  .variant-barcode-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
 @media (max-width: 768px) {
   .master-page__header {
     flex-wrap: nowrap;

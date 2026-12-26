@@ -2156,7 +2156,7 @@ export class GroupsComponent implements OnInit, OnDestroy {
       replaceUrl: true,
     });
 
-    this.quickCreateModal?.openForEdit(existing);
+    this.openQuickCreateEditById(existing._id);
   }
 
   private openVariantDetails(group: Group): void {
@@ -2631,18 +2631,19 @@ export class GroupsComponent implements OnInit, OnDestroy {
 
   private openQuickCreateEditById(groupId: string): void {
     const existing = this.groups().find((item) => item._id === groupId);
-    if (existing) {
-      this.quickCreateModal?.openForEdit(existing);
-      return;
-    }
-
     this.groupsService.getGroupById(groupId).subscribe({
       next: (response) => {
         if (response?.data) {
           this.quickCreateModal?.openForEdit(response.data);
+        } else if (existing) {
+          this.quickCreateModal?.openForEdit(existing);
         }
       },
       error: () => {
+        if (existing) {
+          this.quickCreateModal?.openForEdit(existing);
+          return;
+        }
         this.toast.error('Unable to open quick edit for this group.');
       },
     });
@@ -3784,7 +3785,10 @@ export class GroupsComponent implements OnInit, OnDestroy {
       return;
     }
 
-    const optionAxes = Array.isArray(existing?.optionAxes) ? existing.optionAxes : [];
+    const optionAxes = [
+      ...(Array.isArray(existing?.optionAxes) ? existing.optionAxes : []),
+      ...(Array.isArray(existing?.productAttributes) ? existing.productAttributes : []),
+    ];
     optionAxes.forEach((axis) => {
       const axisGroup = this.fb.group({
         key: this.fb.control(String(axis?.key || '').trim(), {

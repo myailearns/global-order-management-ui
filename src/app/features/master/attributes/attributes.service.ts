@@ -5,21 +5,40 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../../environments/environment';
 
 export type AttributeStatus = 'ACTIVE' | 'INACTIVE';
+export type AttributeValueMode = 'SINGLE' | 'MULTIPLE';
 
-export interface AttributeDefinition {
+export interface AttributeBehaviorFlags {
+  useInVariantCreation: boolean;
+  allowCustomerSelection: boolean;
+  displayOnProductDetails: boolean;
+  useInFilterSearch: boolean;
+}
+
+export type AttributeBehaviorFlagKey = keyof AttributeBehaviorFlags;
+
+export const ATTRIBUTE_BEHAVIOR_DEFAULTS: AttributeBehaviorFlags = {
+  useInVariantCreation: true,
+  allowCustomerSelection: true,
+  displayOnProductDetails: true,
+  useInFilterSearch: true,
+};
+
+export interface AttributeDefinition extends Partial<AttributeBehaviorFlags> {
   _id?: string;
   name: string;
   key: string;
   allowedValues: string[];
+  valueMode?: AttributeValueMode;
   status: AttributeStatus;
   createdAt?: string;
   updatedAt?: string;
 }
 
-export interface AttributeDefinitionPayload {
+export interface AttributeDefinitionPayload extends AttributeBehaviorFlags {
   name: string;
   key: string;
   allowedValues: string[];
+  valueMode: AttributeValueMode;
   status: AttributeStatus;
 }
 

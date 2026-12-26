@@ -193,7 +193,10 @@ export class TenantLoginComponent {
           return;
         }
 
-        const redirectUrl = this.route.snapshot.queryParamMap.get('redirectUrl') || this.authSession.getLandingRoute();
+        const requestedRedirectUrl = this.route.snapshot.queryParamMap.get('redirectUrl');
+        const redirectUrl = requestedRedirectUrl?.startsWith('/access-denied')
+          ? this.authSession.getLandingRoute()
+          : requestedRedirectUrl || this.authSession.getLandingRoute();
         void this.router.navigateByUrl(redirectUrl, { replaceUrl: true });
       });
   }

@@ -125,6 +125,7 @@ export interface Permission {
  * UserWithRoles: Extended view of user with assigned roles
  */
 export interface UserWithRoles extends UserAccount {
+  welcomeEmailSent?: boolean;
   assignedRoles?: Array<{
     roleId: string;
     roleKey: string;

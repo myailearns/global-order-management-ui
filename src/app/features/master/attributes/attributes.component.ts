@@ -3,11 +3,11 @@ import { Component, HostListener, OnInit, computed, inject, signal } from '@angu
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 
-import { GomAlertToastService, GomButtonComponent, GomConfirmationModalComponent, GomInputComponent, GomModalComponent, GomSelectComponent, GomTableColumn, GomTableComponent, GomTableQuery, GomTableRow, GomTextareaComponent } from '@gomlibs/ui';
+import { GomAlertToastService, GomButtonComponent, GomConfirmationModalComponent, GomInputComponent, GomModalComponent, GomSelectComponent, GomSwitchComponent, GomTableColumn, GomTableComponent, GomTableQuery, GomTableRow, GomTextareaComponent } from '@gomlibs/ui';
 import { AuthSessionService } from '../../../core/auth/auth-session.service';
 import { DisableIfNoFeatureDirective } from '../../../shared/directives/disable-if-no-feature.directive';
-import { ATTRIBUTE_DEFAULT_STATUS, ATTRIBUTE_UI_TEXT } from './attributes.constants';
-import { AttributeDefinition, AttributeDefinitionPayload, AttributesService } from './attributes.service';
+import { ATTRIBUTE_DEFAULT_STATUS, ATTRIBUTE_UI_TEXT, ATTRIBUTE_VALUE_MODE_OPTIONS } from './attributes.constants';
+import { ATTRIBUTE_BEHAVIOR_DEFAULTS, AttributeDefinition, AttributeDefinitionPayload, AttributesService, AttributeValueMode } from './attributes.service';
 import { getNavIcon } from '../../../shared/components/layout/nav.config';
 import { PageHeadingComponent } from '../../../shared/components/page-heading/page-heading.component';
 
@@ -16,13 +16,14 @@ interface AttributeRow extends GomTableRow {
   name: string;
   key: string;
   allowedValues: string;
+  behavior: string;
   status: string;
 }
 
 @Component({
   selector: 'gom-attributes',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, TranslateModule, GomButtonComponent, GomTableComponent, GomModalComponent, GomInputComponent, GomSelectComponent, GomTextareaComponent, GomConfirmationModalComponent, DisableIfNoFeatureDirective, PageHeadingComponent],
+  imports: [CommonModule, ReactiveFormsModule, TranslateModule, GomButtonComponent, GomTableComponent, GomModalComponent, GomInputComponent, GomSelectComponent, GomSwitchComponent, GomTextareaComponent, GomConfirmationModalComponent, DisableIfNoFeatureDirective, PageHeadingComponent],
   templateUrl: './attributes.component.html',
   styleUrl: './attributes.component.scss',
 })
@@ -34,6 +35,7 @@ export class AttributesComponent implements OnInit {
   private readonly authSession = inject(AuthSessionService);
 
   readonly text = ATTRIBUTE_UI_TEXT;
+  readonly valueModeOptions: { label: string; value: string }[] = [];
   readonly headingIcon = getNavIcon('/masters/attributes');
   readonly statusOptions: { label: string; value: string }[] = [];
   readonly viewportWidth = signal<number>(window.innerWidth);
@@ -59,12 +61,15 @@ export class AttributesComponent implements OnInit {
   readonly form = this.fb.nonNullable.group({
     name: ['', [Validators.required, Validators.minLength(2)]],
     allowedValues: ['', []],
+    useInVariantCreation: [ATTRIBUTE_BEHAVIOR_DEFAULTS.useInVariantCreation],
+    valueMode: ['MULTIPLE' as string],
     status: [ATTRIBUTE_DEFAULT_STATUS as string, [Validators.required]],
   });
 
   readonly columns: GomTableColumn<AttributeRow>[] = [
     { key: 'name', header: '', sortable: true, filterable: true, width: '18rem' },
     { key: 'allowedValues', header: '', width: '22rem', textMode: 'wrap' },
+    { key: 'behavior', header: '', width: '18rem', textMode: 'wrap' },
     { key: 'status', header: '', sortable: true, width: '12rem' },
     { key: 'id', header: '', width: '10rem', actionButtons: [] },
   ];
@@ -75,6 +80,7 @@ export class AttributesComponent implements OnInit {
       name: item.name,
       key: item.key,
       allowedValues: item.allowedValues?.join(', ') || '-',
+      behavior: this.describeBehavior(item),
       status: item.status,
     }))
   );
@@ -101,9 +107,19 @@ export class AttributesComponent implements OnInit {
     this.form.reset({
       name: '',
       allowedValues: '',
+      ...ATTRIBUTE_BEHAVIOR_DEFAULTS,
+      valueMode: 'MULTIPLE',
       status: ATTRIBUTE_DEFAULT_STATUS,
     });
     this.formOpen.set(true);
+  }
+
+  isSellable(): boolean {
+    return this.form.controls.useInVariantCreation.value;
+  }
+
+  setSellable(value: boolean): void {
+    this.form.controls.useInVariantCreation.setValue(value);
   }
 
   onQueryChange(query: GomTableQuery): void {
@@ -139,6 +155,8 @@ export class AttributesComponent implements OnInit {
       this.form.patchValue({
         name: item.name,
         allowedValues: item.allowedValues?.join(', ') || '',
+        useInVariantCreation: item.useInVariantCreation ?? ATTRIBUTE_BEHAVIOR_DEFAULTS.useInVariantCreation,
+        valueMode: item.valueMode ?? 'MULTIPLE',
         status: item.status,
       });
       this.formOpen.set(true);
@@ -160,10 +178,16 @@ export class AttributesComponent implements OnInit {
 
     const raw = this.form.getRawValue();
     const generatedKey = this.generateAttributeKey(raw.name);
+    const sellable = !!raw.useInVariantCreation;
     const payload: AttributeDefinitionPayload = {
       name: raw.name.trim(),
       key: this.selected()?.key?.trim().toLowerCase() || generatedKey,
       allowedValues: raw.allowedValues.trim().split(',').map((item) => item.trim()).filter(Boolean),
+      useInVariantCreation: sellable,
+      allowCustomerSelection: sellable,
+      displayOnProductDetails: sellable,
+      useInFilterSearch: true,
+      valueMode: raw.valueMode as AttributeValueMode,
       status: raw.status as any,
     };
 
@@ -230,10 +254,17 @@ export class AttributesComponent implements OnInit {
 
   private handleError(error: unknown, fallbackKey: string): void {
     console.error('Attributes error:', error);
-    const apiMessage = String((error as { error?: { message?: string } })?.error?.message || '').toLowerCase();
-    const message = apiMessage.includes('duplicate') || apiMessage.includes('already exists') || apiMessage.includes('e11000')
-      ? 'An attribute with the same name or key already exists.'
-      : this.translate.instant(fallbackKey);
+    const apiError = (error as { error?: { message?: string; errorCode?: string; data?: { groups?: Array<{ name: string }> } } })?.error;
+    const apiMessage = String(apiError?.message || '').toLowerCase();
+    let message: string;
+    if (apiError?.errorCode === 'ATTRIBUTE_VARIANT_FLAG_IN_USE') {
+      const groupNames = (apiError.data?.groups ?? []).map((group) => group.name).join(', ');
+      message = groupNames ? `${apiError.message} Affected products: ${groupNames}.` : String(apiError.message);
+    } else if (apiMessage.includes('duplicate') || apiMessage.includes('already exists') || apiMessage.includes('e11000')) {
+      message = 'An attribute with the same name or key already exists.';
+    } else {
+      message = this.translate.instant(fallbackKey);
+    }
     this.errorMessage.set(message);
     this.toast.error(message);
     this.loading.set(false);
@@ -242,24 +273,42 @@ export class AttributesComponent implements OnInit {
   private rebuildText(): void {
     this.columns[0].header = this.translate.instant(this.text.nameLabel);
     this.columns[1].header = this.translate.instant(this.text.allowedValuesLabel);
-    this.columns[2].header = this.translate.instant(this.text.statusLabel);
-    this.columns[2].format = (value) =>
+    this.columns[2].header = this.translate.instant(this.text.behaviorLabel);
+    this.columns[3].header = this.translate.instant(this.text.statusLabel);
+    this.columns[3].format = (value) =>
       value === 'INACTIVE'
         ? this.translate.instant('common.status.inactive')
         : this.translate.instant('common.status.active');
-    this.columns[3].header = this.translate.instant(this.text.actionsLabel);
-    this.columns[3].actionButtons = [
+    this.columns[4].header = this.translate.instant(this.text.actionsLabel);
+    this.columns[4].actionButtons = [
       { label: this.translate.instant(this.text.editAction), icon: 'ri-pencil-line', actionKey: 'edit', variant: 'secondary' },
       { label: this.translate.instant(this.text.deleteAction), icon: 'ri-delete-bin-line', actionKey: 'delete', variant: 'secondary' },
     ];
   }
 
   private rebuildStatusOptions(): void {
+    this.valueModeOptions.length = 0;
+    this.valueModeOptions.push(
+      ...ATTRIBUTE_VALUE_MODE_OPTIONS.map((option) => ({ label: this.translate.instant(option.label), value: String(option.value) })),
+    );
     this.statusOptions.length = 0;
     this.statusOptions.push(
       { label: this.translate.instant('common.status.active'), value: 'ACTIVE' },
       { label: this.translate.instant('common.status.inactive'), value: 'INACTIVE' },
     );
+  }
+
+  private describeBehavior(item: AttributeDefinition): string {
+    const sellable = item.useInVariantCreation ?? ATTRIBUTE_BEHAVIOR_DEFAULTS.useInVariantCreation;
+    if (sellable) {
+      return [
+        this.translate.instant('attributes.behavior.short.variant'),
+        this.translate.instant('attributes.behavior.short.display'),
+        this.translate.instant('attributes.behavior.short.filter'),
+      ].join(' · ');
+    }
+
+    return this.translate.instant('attributes.behavior.short.filter');
   }
 
   private generateAttributeKey(rawName: string): string {

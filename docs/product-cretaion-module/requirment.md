@@ -1,4 +1,9 @@
- OVERVIEW
+OVERVIEW
+
+## Additional Reference (Storefront Presentation)
+- See Product Display Mode requirement: `product-display-mode-requirment.md`
+- See implementation checklist (API/UI/Customer Web): `product-display-mode-implementation-checklist.md`
+
 The Product Creation Module allows businesses to:
 
 Organize products

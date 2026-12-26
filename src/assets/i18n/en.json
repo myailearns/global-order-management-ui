@@ -32,6 +32,8 @@
                                    "createOrder":  "Create Order",
                                    "orderManagement":  "Order Management",
                                    "customerManagement":  "Customers",
+                                   "vendorManagement":  "Vendor Management",
+                                   "vendors":  "Vendors",
                                    "deliveryPartners":  "Delivery Partners",
                                    "riders":  "Riders",
                                    "courierPartners":  "Courier Partners",
@@ -53,6 +55,8 @@
                                    "deliveryManagement":  "Delivery Management",
                                    "returnPolicy":  "Return \u0026 Exchange Policy",
                                    "pinSecurityPolicy":  "PIN Security Policy",
+                                   "barcodeConfigs":  "Barcode Configs",
+                                   "skuConfigs":  "SKU Configs",
                                    "pushNotifications":  "Push Notifications",
                                    "tenantAdmin":  "Tenant Admin",
                                    "tenantDashboard":  "Dashboard",
@@ -85,6 +89,66 @@
                                    "reports":  "Reports",
                                    "salesReport":  "Sales Report"
                                },
+                "vendors": {
+                  "searchPlaceholder": "Search vendors",
+                  "empty": "No vendors found.",
+                  "loadAllHint": "{{total}} vendors total. Use table pager for page navigation.",
+                  "stats": { "total": "Total Vendors", "active": "Active", "inactive": "Inactive" },
+                  "quota": {
+                    "limited": "Vendor quota: {{used}} / {{limit}} used ({{remaining}} remaining)",
+                    "unlimited": "Vendor quota: {{used}} used (unlimited)"
+                  },
+                  "columns": {
+                    "vendor": "Vendor", "contactPerson": "Contact Person", "phone": "Phone", "email": "Email",
+                    "status": "Status", "updated": "Updated", "actions": "Actions", "product": "Product",
+                    "variant": "Variant", "onHand": "On Hand", "reserved": "Reserved", "available": "Available",
+                    "movementType": "Type", "quantity": "Quantity", "currentAvailable": "Current Available", "notes": "Notes", "date": "Date"
+                  },
+                  "fields": {
+                    "vendor": "Vendor", "selectVendor": "Select vendor", "name": "Vendor Name", "namePlaceholder": "Enter vendor name", "contactPerson": "Contact Person (Optional)",
+                    "phone": "Phone Number", "phonePlaceholder": "Enter phone number", "email": "Email (Optional)",
+                    "address": "Address (Optional)", "gstNumber": "GST Number (Optional)", "notes": "Notes (Optional)",
+                    "status": "Status", "optional": "Optional"
+                  },
+                  "validation": {
+                    "vendor": "Vendor is required.",
+                    "name": "Vendor name must contain at least 2 characters.",
+                    "phone": "Enter a valid phone number.",
+                    "email": "Enter a valid email address."
+                  },
+                  "form": { "createTitle": "Add Vendor", "editTitle": "Edit Vendor" },
+                  "actions": {
+                    "add": "Add Vendor", "view": "View", "edit": "Edit", "more": "More actions",
+                    "activate": "Activate", "deactivate": "Deactivate", "delete": "Delete",
+                    "cancel": "Cancel", "create": "Create Vendor", "update": "Update Vendor",
+                    "saving": "Saving...", "close": "Close", "loadAll": "Load All"
+                  },
+                  "confirm": {
+                    "activate": { "title": "Activate Vendor", "message": "Activate {{name}} for future stock entries?" },
+                    "deactivate": { "title": "Deactivate Vendor", "message": "Deactivate {{name}}? Existing stock associations will be preserved." },
+                    "delete": { "title": "Delete Vendor", "message": "Delete {{name}}? Vendors associated with stock cannot be permanently deleted." }
+                  },
+                  "detail": {
+                    "title": "Vendor Details — {{name}}",
+                    "informationTitle": "Vendor Information",
+                    "productsTitle": "Associated Products and Stock",
+                    "historyTitle": "Stock History",
+                    "historySearch": "Search stock history",
+                    "noProducts": "No products are associated with this vendor.",
+                    "noHistory": "No stock history found for this vendor."
+                  },
+                  "messages": {
+                    "created": "Vendor created successfully.",
+                    "updated": "Vendor updated successfully.",
+                    "deleted": "{{name}} deleted successfully.",
+                    "deactivatedAfterDelete": "{{name}} was deactivated because it is associated with existing stock.",
+                    "activated": "{{name}} activated.",
+                    "deactivated": "{{name}} deactivated.",
+                    "limitReached": "Vendor creation limit reached. You can create up to {{limit}} vendors.",
+                    "loadFailed": "Failed to load vendors.",
+                    "loadingDetails": "Loading vendor details..."
+                  }
+                },
                 "actions":  {
                                 "notifications":  "Notifications",
                                 "profile":  "User profile",
@@ -124,6 +188,17 @@
                                      "offlineStorageTitle":  "Offline Storage",
                                      "enableOfflineStorage":  "Enable Offline Storage",
                                      "enableOfflineStorageHint":  "Allow order data to be stored locally for offline workflows.",
+                                     "syncCategoryImages": "Sync category images",
+                                     "syncCategoryImagesHint": "Download category images during catalog sync so they show offline.",
+                                     "syncProductImages": "Sync product images",
+                                     "syncProductImagesHint": "Download product and sellable item images during catalog sync. Uses more device storage.",
+                                     "productImageMode": "Product images to sync",
+                                     "productImageModeHint": "Choose how many images are stored for each product and sellable item.",
+                                     "productImageModes": {
+                                         "THUMBNAIL": "Thumbnail shown on product cards (smallest)",
+                                         "FIRST_IMAGE": "First image of each product and sellable item",
+                                         "ALL_IMAGES": "All images (largest)"
+                                     },
                                      "requireMemberForBilling": "Adding a member in billing is mandatory",
                                      "requireMemberForBillingHint": "Require a selected customer member before an order can be billed."
                                  },
@@ -262,7 +337,113 @@
                                           "logoUploadError": "Failed to upload the business logo."
                                       }
                                   },
+    "barcodeSettings": {
+      "description": "Configure how barcodes are generated and assigned to product variants.",
+      "automatic": {
+        "title": "Automatic Barcode Generation",
+        "description": "Choose whether new product variants receive a barcode automatically.",
+        "yesHint": "A barcode is generated when a product variant is created, using the configured value source.",
+        "noHint": "New product variants are created without a barcode. A barcode can be generated later."
+      },
+      "type": {
+        "title": "Barcode Type",
+        "description": "Choose the format used to generate barcode images for printing.",
+        "label": "Barcode type",
+        "supportedHint": "CODE128 is currently supported. Additional formats will be available in future releases."
+      },
+      "source": {
+        "title": "Barcode Value Source",
+        "description": "Choose where the barcode value comes from during generation.",
+        "manualEntryHint": "Manual barcode values are entered on the product variant creation or edit page."
+      },
+      "sources": {
+        "generated": {
+          "label": "VenBuz Generated",
+          "description": "Generate a unique sequential barcode number for each variant."
+        },
+        "sku": {
+          "label": "Use SKU",
+          "description": "Use the variant SKU. The SKU must exist and be unique for this tenant."
+        },
+        "manual": {
+          "label": "Enter Existing Barcode",
+          "description": "Use the manufacturer or supplier barcode entered by the merchant."
+        }
+      },
+      "startingNumber": {
+        "title": "Starting Number",
+        "description": "The first number used when VenBuz-generated barcode numbering begins.",
+        "label": "Starting number",
+        "hint": "Use up to 15 numeric characters. VenBuz maintains the next available number.",
+        "lockedHint": "Barcode generation has started. The sequence cannot be reset by changing this starting number."
+      },
+      "actions": {
+        "retry": "Retry",
+        "save": "Save",
+        "saving": "Saving...",
+        "cancel": "Cancel"
+      },
+      "messages": {
+        "loading": "Loading barcode configuration...",
+        "saved": "Barcode configuration saved successfully.",
+        "loadError": "Failed to load barcode configuration.",
+        "saveError": "Failed to save barcode configuration.",
+        "validationError": "Review the highlighted fields before saving."
+      },
+      "validation": {
+        "startingNumberRequired": "Starting number is required for VenBuz-generated barcodes.",
+        "startingNumberInvalid": "Starting number must contain 1 to 15 digits and cannot begin with zero."
+      }
+    },
+    "skuSettings": {
+      "description": "Configure tenant-specific SKU generation and select the fields included in each SKU.",
+      "automatic": {
+        "title": "Automatic SKU Generation",
+        "description": "Generate an SKU automatically when a new sellable item is created."
+      },
+      "source": {
+        "title": "SKU Source",
+        "description": "Choose automatic pattern-based generation or merchant-entered SKUs.",
+        "auto": "Automatic Pattern",
+        "autoHint": "Build SKUs from the configured product components and atomic sequence.",
+        "manual": "Enter Manually",
+        "manualHint": "The merchant enters a unique SKU on the sellable item form."
+      },
+      "pattern": {
+        "title": "SKU Pattern",
+        "description": "Choose the prefix and separator used between SKU components."
+      },
+      "names": {
+        "title": "Product Names",
+        "description": "Include the full or shortened product group and variant name."
+      },
+      "attributes": {
+        "title": "Attribute Components",
+        "description": "Select relevant attributes and choose their name/value representation and length.",
+        "empty": "No attribute components selected."
+      },
+      "measured": {
+        "title": "Measured Quantity",
+        "description": "Include quantity and unit for measured and hybrid sellable items."
+      },
+      "sequence": {
+        "title": "Sequence",
+        "description": "Configure the tenant's initial number and zero padding.",
+        "lockedHint": "SKU generation has started. The starting number cannot be reset."
+      },
+      "preview": {
+        "title": "Example generated SKU"
+      },
+      "messages": {
+        "loading": "Loading SKU configuration...",
+        "saved": "SKU configuration saved successfully.",
+        "loadError": "Failed to load SKU configuration.",
+        "saveError": "Failed to save SKU configuration.",
+        "validationError": "Review the highlighted fields before saving."
+      }
+    },
     "common":  {
+                   "comingSoon":  "Coming Soon",
                    "btn_back":  "Back",
                    "btn_cancel":  "Cancel",
                    "btn_confirm":  "Confirm",
@@ -270,6 +451,8 @@
                    "btn_edit":  "Edit",
                    "btn_reset":  "Reset",
                    "btn_save":  "Save",
+                   "yes":  "Yes",
+                   "no":  "No",
                    "opt_all":  "All",
                    "email":  "Email",
                    "phone":  "Phone",
@@ -695,6 +878,10 @@
                                         "message":  "Are you sure you want to delete unit: {{name}}?"
                                     }
               },
+    "offlineSync":  {
+                        "goOnline":  "Go online",
+                        "onlineWithoutSync":  "You are online. Pending offline data is kept and has not been synced."
+                    },
     "orderEntry":  {
                        "title":  "Multi-Channel Order Entry",
                        "subtitle":  "Offline and online assisted order flow with delivery-aware validation.",
@@ -1203,8 +1390,32 @@
                                                       "label":  "Display Label",
                                                       "inputType":  "Input Type",
                                                       "allowedValues":  "Allowed Values",
+                                                      "behavior":  "Behavior",
+                                                      "valueMode":  "Values per product",
                                                       "status":  "Status"
                                                   },
+                                       "valueModes":  {
+                                                          "SINGLE":  "Single value",
+                                                          "MULTIPLE":  "Multiple values"
+                                                      },
+                                       "behavior":  {
+                                                        "sectionTitle":  "Attribute behavior",
+                                                        "sectionHint":  "Defaults for every product. A product group can override them individually.",
+                                                        "useInVariantCreation":  "Use in Variant Creation",
+                                                        "useInVariantCreationHint":  "Values create separate variants (SKU, price, stock).",
+                                                        "allowCustomerSelection":  "Allow Customer Selection",
+                                                        "allowCustomerSelectionHint":  "Customers pick the value on the product page. Requires variant creation.",
+                                                        "displayOnProductDetails":  "Display on Product Details",
+                                                        "displayOnProductDetailsHint":  "Shown as product information.",
+                                                        "useInFilterSearch":  "Use in Filter/Search",
+                                                        "useInFilterSearchHint":  "Available in customer filters and search.",
+                                                        "short":  {
+                                                                      "variant":  "Variant",
+                                                                      "selection":  "Select",
+                                                                      "display":  "Display",
+                                                                      "filter":  "Filter"
+                                                                  }
+                                                    },
                                        "types":  {
                                                      "text":  "Text",
                                                      "singleSelect":  "Single Select",

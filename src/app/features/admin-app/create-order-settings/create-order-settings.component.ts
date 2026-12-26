@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormArray, FormBuilder, FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 
@@ -9,13 +9,14 @@ import {
   GomAlertToastService,
   GomButtonComponent,
   GomInputComponent,
+  GomSelectOption,
   GomTabContentComponent,
   GomTabsComponent,
   TabItem,
 } from '@gomlibs/ui';
 import { AuthSessionService } from '../../../core/auth/auth-session.service';
 import { PageHeadingComponent } from '../../../shared/components/page-heading/page-heading.component';
-import { CreateOrderConfig, DeliveryService } from '../../delivery/delivery.service';
+import { CreateOrderConfig, DeliveryService, ProductImageSyncMode } from '../../delivery/delivery.service';
 
 @Component({
   selector: 'gom-create-order-settings',
@@ -55,9 +56,27 @@ export class CreateOrderSettingsComponent implements OnInit {
   readonly orderIntakeExpanded = signal(false);
   readonly selectedOrderType = signal<OrderType>('pickup');
   readonly orderTypes: OrderType[] = ['pickup', 'delivery', 'counter'];
+  private readonly productImageModeLabels = toSignal(
+    this.translate.stream([
+      'createOrderSettings.base.productImageModes.THUMBNAIL',
+      'createOrderSettings.base.productImageModes.FIRST_IMAGE',
+      'createOrderSettings.base.productImageModes.ALL_IMAGES',
+    ]),
+    { initialValue: {} as Record<string, string> },
+  );
+  readonly productImageModeOptions = computed<GomSelectOption[]>(() => {
+    const labels = this.productImageModeLabels();
+    return (['THUMBNAIL', 'FIRST_IMAGE', 'ALL_IMAGES'] as const).map((mode) => ({
+      value: mode,
+      label: labels[`createOrderSettings.base.productImageModes.${mode}`] || '',
+    }));
+  });
 
   readonly form = this.fb.nonNullable.group({
     enableOfflineStorage: false,
+    syncCategoryImages: false,
+    syncProductImages: false,
+    productImageSyncMode: this.fb.nonNullable.control<ProductImageSyncMode>('THUMBNAIL'),
     requireMemberForBilling: false,
     paymentStatuses: this.fb.nonNullable.group({
       pickup: this.createStatusArray(['At Pickup', 'At Order Time']),
@@ -69,6 +88,13 @@ export class CreateOrderSettingsComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadSettings();
+    this.form.controls.enableOfflineStorage.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((enabled) => {
+        if (!enabled) {
+          this.form.patchValue({ syncCategoryImages: false, syncProductImages: false });
+        }
+      });
   }
 
   switchTab(tabId: string | number): void {
@@ -140,6 +166,9 @@ export class CreateOrderSettingsComponent implements OnInit {
 
     const config: CreateOrderConfig = {
       enableOfflineStorage: this.form.controls.enableOfflineStorage.value,
+      syncCategoryImages: this.form.controls.syncCategoryImages.value,
+      syncProductImages: this.form.controls.syncProductImages.value,
+      productImageSyncMode: this.form.controls.productImageSyncMode.value,
       requireMemberForBilling: this.form.controls.requireMemberForBilling.value,
       paymentStatuses: {
         pickup: this.normalizedStatuses('pickup'),
@@ -181,6 +210,9 @@ export class CreateOrderSettingsComponent implements OnInit {
         next: (response) => {
           const config = response.data?.createOrderConfig;
           this.form.controls.enableOfflineStorage.setValue(Boolean(config?.enableOfflineStorage));
+          this.form.controls.syncCategoryImages.setValue(Boolean(config?.syncCategoryImages));
+          this.form.controls.syncProductImages.setValue(Boolean(config?.syncProductImages));
+          this.form.controls.productImageSyncMode.setValue(config?.productImageSyncMode || 'THUMBNAIL');
           this.form.controls.requireMemberForBilling.setValue(Boolean(config?.requireMemberForBilling));
           this.replaceStatuses('pickup', config?.paymentStatuses?.pickup, ['At Pickup', 'At Order Time']);
           this.replaceStatuses('delivery', config?.paymentStatuses?.delivery, ['At Delivery', 'At Order Time']);

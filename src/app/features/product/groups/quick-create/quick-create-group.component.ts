@@ -12,6 +12,7 @@ import {
   GomModalComponent,
   GomSelectComponent,
   GomSelectOption,
+  GomSwitchComponent,
 } from '@gomlibs/ui';
 
 import { AuthSessionService } from '../../../../core/auth/auth-session.service';
@@ -20,13 +21,16 @@ import { ImagePickerComponent, PickedImage } from '../../../../shared/components
 import { DisableIfNoFeatureDirective } from '../../../../shared/directives/disable-if-no-feature.directive';
 import { MediaAssetService } from '../../../saas-platform/media/media-asset.service';
 import { GroupImage, GroupImageEntry } from '../../../saas-platform/media/media-asset.model';
-import { AttributesService, AttributeDefinition } from '../../../master/attributes/attributes.service';
+import { AttributesService, AttributeDefinition, ATTRIBUTE_BEHAVIOR_DEFAULTS, AttributeBehaviorFlags } from '../../../master/attributes/attributes.service';
 import { PricingTemplatesService, PricingTemplate } from '../../../master/pricing-templates/pricing-templates.service';
 import { VariantsService, Variant } from '../../variants/variants.service';
 import {
   Category,
   Field,
   FieldGroup,
+  GroupDefaultMeasure,
+  GroupDefaultSelection,
+  ProductDisplayMode,
   Group,
   GroupsService,
   TaxProfile,
@@ -77,6 +81,7 @@ interface QuickCreateResponseData {
     GomInputComponent,
     GomModalComponent,
     GomSelectComponent,
+    GomSwitchComponent,
     RichTextEditorComponent,
     ImagePickerComponent,
   ],
@@ -123,11 +128,16 @@ export class QuickCreateGroupComponent implements OnInit {
   readonly attributesData = signal<AttributeDefinition[]>([]);
   readonly pricingTemplates = signal<GomSelectOption[]>([]);
   readonly units = signal<GomSelectOption[]>([]);
+  readonly unitsData = signal<Unit[]>([]);
+  readonly existingVariantMeasures = signal<Array<{ quantity: number; unitId: string; convertedQuantity: number }>>([]);
   readonly taxProfiles = signal<GomSelectOption[]>([]);
   
   readonly excludedFieldKeys = signal<Set<string>>(new Set());
   readonly showFieldSelection = signal(false);
   readonly selectedAttributeValues = signal<Record<string, string[]>>({});
+  readonly attributeOverrides = signal<Record<string, Partial<AttributeBehaviorFlags>>>({});
+  readonly nonSelectableDefaults = signal<Record<string, string>>({});
+  private readonly nonSelectableDefaultControls = new Map<string, FormControl<string>>();
   private readonly attributeValueControls = new Map<string, FormControl<boolean>>();
   readonly DEFAULT_MAX_IMAGES = 10;
   readonly DEFAULT_MAX_VIDEOS = 1;
@@ -152,6 +162,12 @@ export class QuickCreateGroupComponent implements OnInit {
     { label: 'Hybrid (Measured + Attribute)', value: 'HYBRID' },
   ];
 
+  readonly productDisplayModeOptions: GomSelectOption[] = [
+    { label: 'Show Only Product Group', value: 'SHOW_ONLY_PRODUCT_GROUP' },
+    { label: 'Show Only Primary Products', value: 'SHOW_ONLY_PRIMARY_PRODUCTS' },
+    { label: 'Show All Variants', value: 'SHOW_ALL_VARIANTS' },
+  ];
+
   readonly quickCreateForm = this.fb.nonNullable.group({
     name: ['', [Validators.required, Validators.minLength(2)]],
     description: [''],
@@ -163,9 +179,18 @@ export class QuickCreateGroupComponent implements OnInit {
     baseUnitId: [''],
     allowedUnitIds: [[] as string[]],
     taxProfileId: [''],
+    barcodeValueSourceOverride: ['' as '' | 'VENBUZ_GENERATED' | 'SKU' | 'MANUAL'],
     status: ['ACTIVE' as 'ACTIVE' | 'INACTIVE'],
     createDefaultVariant: [false],
+    productDisplayMode: ['SHOW_ALL_VARIANTS' as ProductDisplayMode, [Validators.required]],
+    primaryAttributeIds: [[] as string[]],
+    defaultAttributeId: [''],
+    defaultAttributeValueId: [''],
+    defaultWeightQuantity: [''],
+    defaultWeightUnitId: [''],
   });
+
+  readonly defaultWeightPick = new FormControl<string>('', { nonNullable: true });
 
   // Reactive signals for conditional field display
   readonly groupType$ = toSignal(this.quickCreateForm.controls.groupType.valueChanges, {
@@ -190,20 +215,101 @@ export class QuickCreateGroupComponent implements OnInit {
     return type === 'ATTRIBUTE' || type === 'HYBRID';
   });
 
+  readonly displayMode$ = toSignal(this.quickCreateForm.controls.productDisplayMode.valueChanges, {
+    initialValue: 'SHOW_ALL_VARIANTS' as ProductDisplayMode,
+  });
+
+  readonly defaultAttributeId$ = toSignal(this.quickCreateForm.controls.defaultAttributeId.valueChanges, {
+    initialValue: '',
+  });
+
+  readonly showPrimaryAttributeSelection = computed(() => this.displayMode$() === 'SHOW_ONLY_PRIMARY_PRODUCTS');
+  readonly showDefaultSelection = computed(() => this.displayMode$() === 'SHOW_ONLY_PRODUCT_GROUP');
+  readonly showDefaultWeight = computed(() => this.groupType$() === 'HYBRID' && this.showDefaultSelection());
+  readonly hasExistingVariantMeasures = computed(() => this.existingVariantMeasures().length > 0);
+
+  readonly allowedUnitIds$ = toSignal(this.quickCreateForm.controls.allowedUnitIds.valueChanges, {
+    initialValue: [] as string[],
+  });
+
+  private readonly unitSymbolById = computed(() => new Map(this.unitsData().map((unit) => [unit._id, unit.symbol || unit.name])));
+
+  readonly defaultWeightPickOptions = computed<GomSelectOption[]>(() => {
+    const seen = new Set<string>();
+    return [...this.existingVariantMeasures()]
+      .sort((a, b) => a.convertedQuantity - b.convertedQuantity)
+      .filter((measure) => {
+        const key = `${measure.quantity}|${measure.unitId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((measure) => ({
+        label: `${measure.quantity} ${this.unitSymbolById().get(measure.unitId) || ''}`.trim(),
+        value: `${measure.quantity}|${measure.unitId}`,
+      }));
+  });
+
+  readonly defaultWeightUnitOptions = computed<GomSelectOption[]>(() => {
+    const allowed = new Set([...this.allowedUnitIds$(), this.baseUnitId$()].filter(Boolean));
+    return this.units().filter((unit) => allowed.has(String(unit.value)));
+  });
+
+  readonly selectedAttributeKeyOptions = computed<GomSelectOption[]>(() =>
+    this.variantAttributes().map((attr) => ({
+      label: attr.name,
+      value: attr.key,
+    }))
+  );
+
+  readonly defaultAttributeValueOptions = computed<GomSelectOption[]>(() => {
+    const defaultAttributeId = String(this.defaultAttributeId$() || '').trim();
+    if (!defaultAttributeId) {
+      return [];
+    }
+
+    const selectedAttribute = this.variantAttributes().find((attr) => attr.key === defaultAttributeId);
+    const values = selectedAttribute?.selectedValues || selectedAttribute?.allowedValues || [];
+    return values.map((value) => ({ label: value, value }));
+  });
+
   readonly selectedAttributes = computed(() => {
     const selectedAttrIds = new Set(this.attributeIds$());
     const selectedValueMap = this.selectedAttributeValues();
+    const overrideMap = this.attributeOverrides();
 
     return this.attributesData()
       .filter((attr) => selectedAttrIds.has(attr._id || ''))
-      .map((attr) => ({
-        id: attr._id!,
-        name: attr.name,
-        key: attr.key,
-        allowedValues: attr.allowedValues || [],
-        selectedValues: selectedValueMap[attr._id!] ?? (attr.allowedValues || []),
-      }));
+      .map((attr) => {
+        const overrides = overrideMap[attr.key] ?? {};
+        const config = this.resolveEffectiveFlags(attr, overrides);
+        return {
+          id: attr._id!,
+          name: attr.name,
+          key: attr.key,
+          allowedValues: attr.allowedValues || [],
+          selectedValues: selectedValueMap[attr._id!] ?? (config.useInVariantCreation ? (attr.allowedValues || []) : []),
+          valueMode: attr.valueMode ?? 'MULTIPLE',
+          config,
+          overridden: Object.keys(overrides).length > 0,
+        };
+      });
   });
+
+  readonly variantAttributes = computed(() => this.selectedAttributes().filter((attr) => attr.config.useInVariantCreation));
+
+  readonly nonSelectableVariantAttributes = computed(() =>
+    this.variantAttributes().filter((attr) => !attr.config.allowCustomerSelection)
+  );
+
+  readonly nonSelectableDefaultOptions = computed<Record<string, GomSelectOption[]>>(() =>
+    Object.fromEntries(
+      this.nonSelectableVariantAttributes().map((attr) => [
+        attr.key,
+        attr.selectedValues.map((value) => ({ label: value, value })),
+      ]),
+    )
+  );
 
   // Filter out selected base unit from allowed units dropdown options
   readonly allowedUnitsOptions = computed(() => {
@@ -282,6 +388,333 @@ export class QuickCreateGroupComponent implements OnInit {
     this.setupAttributeValueSync();
     this.setupAdvancedOptionValidators();
     this.setupCloneVariantOptions();
+    this.setupProductDisplayModeWatchers();
+  }
+
+  private setupProductDisplayModeWatchers(): void {
+    this.quickCreateForm.controls.productDisplayMode.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((mode) => {
+        if (mode !== 'SHOW_ONLY_PRIMARY_PRODUCTS') {
+          this.quickCreateForm.controls.primaryAttributeIds.setValue([], { emitEvent: false });
+        }
+
+        if (mode !== 'SHOW_ONLY_PRODUCT_GROUP') {
+          this.quickCreateForm.controls.defaultAttributeId.setValue('');
+          this.quickCreateForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+          this.clearDefaultWeight();
+        }
+      });
+
+    this.quickCreateForm.controls.groupType.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((groupType) => {
+        if (groupType !== 'HYBRID') {
+          this.clearDefaultWeight();
+        }
+      });
+
+    this.defaultWeightPick.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((pick) => {
+        const [quantity = '', unitId = ''] = String(pick || '').split('|');
+        this.quickCreateForm.patchValue({ defaultWeightQuantity: quantity, defaultWeightUnitId: unitId }, { emitEvent: false });
+      });
+
+    merge(
+      this.quickCreateForm.controls.attributeIds.valueChanges,
+      this.quickCreateForm.controls.defaultAttributeId.valueChanges,
+    )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        const validAttributeKeys = new Set(this.selectedAttributeKeyOptions().map((option) => String(option.value)));
+        const selectedPrimary = this.quickCreateForm.controls.primaryAttributeIds.value.filter((key) => validAttributeKeys.has(String(key)));
+        if (selectedPrimary.length !== this.quickCreateForm.controls.primaryAttributeIds.value.length) {
+          this.quickCreateForm.controls.primaryAttributeIds.setValue(selectedPrimary, { emitEvent: false });
+        }
+
+        const defaultAttributeId = String(this.quickCreateForm.controls.defaultAttributeId.value || '').trim();
+        if (defaultAttributeId && !validAttributeKeys.has(defaultAttributeId)) {
+          this.quickCreateForm.controls.defaultAttributeId.setValue('');
+          this.quickCreateForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+          return;
+        }
+
+        const defaultValue = String(this.quickCreateForm.controls.defaultAttributeValueId.value || '').trim();
+        const validValues = new Set(this.defaultAttributeValueOptions().map((option) => String(option.value)));
+        if (defaultValue && !validValues.has(defaultValue)) {
+          this.quickCreateForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+        }
+      });
+  }
+
+  private clearDefaultWeight(): void {
+    this.quickCreateForm.patchValue({ defaultWeightQuantity: '', defaultWeightUnitId: '' }, { emitEvent: false });
+    this.defaultWeightPick.setValue('', { emitEvent: false });
+  }
+
+  private applyDefaultWeightFromGroup(measure: GroupDefaultMeasure | null | undefined): { defaultWeightQuantity: string; defaultWeightUnitId: string } {
+    this.defaultWeightPick.setValue(measure ? `${measure.quantity}|${measure.unitId}` : '', { emitEvent: false });
+    return {
+      defaultWeightQuantity: measure ? String(measure.quantity) : '',
+      defaultWeightUnitId: measure?.unitId || '',
+    };
+  }
+
+  private buildDefaultMeasure(): GroupDefaultMeasure | null {
+    if (!this.showDefaultWeight()) {
+      return null;
+    }
+
+    const quantity = Number(this.quickCreateForm.controls.defaultWeightQuantity.value);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return null;
+    }
+
+    const unitId = String(this.quickCreateForm.controls.defaultWeightUnitId.value || '').trim()
+      || String(this.quickCreateForm.controls.baseUnitId.value || '').trim();
+    return unitId ? { quantity, unitId } : null;
+  }
+
+  private buildDefaultSelection(): GroupDefaultSelection[] {
+    const selection = new Map<string, string>();
+
+    this.nonSelectableVariantAttributes().forEach((attr) => {
+      const valueId = this.nonSelectableDefaults()[attr.key];
+      if (valueId && attr.selectedValues.includes(valueId)) {
+        selection.set(attr.key, valueId);
+      }
+    });
+
+    if (this.quickCreateForm.controls.productDisplayMode.value === 'SHOW_ONLY_PRODUCT_GROUP') {
+      const attributeId = String(this.quickCreateForm.controls.defaultAttributeId.value || '').trim();
+      const valueId = String(this.quickCreateForm.controls.defaultAttributeValueId.value || '').trim();
+      if (attributeId && valueId && !selection.has(attributeId)) {
+        selection.set(attributeId, valueId);
+      }
+    }
+
+    return [...selection].map(([attributeId, valueId]) => ({ attributeId, valueId }));
+  }
+
+  private resolveEffectiveFlags(definition: AttributeDefinition, overrides: Partial<AttributeBehaviorFlags>): AttributeBehaviorFlags {
+    const useInVariantCreation = overrides.useInVariantCreation
+      ?? definition.useInVariantCreation
+      ?? ATTRIBUTE_BEHAVIOR_DEFAULTS.useInVariantCreation;
+
+    // Simplified behavior model:
+    // Sellable (variant) ON  => variant + details + filter/search
+    // Sellable (variant) OFF => non-variant + no details + filter/search only
+    return {
+      useInVariantCreation,
+      allowCustomerSelection: useInVariantCreation,
+      displayOnProductDetails: useInVariantCreation,
+      useInFilterSearch: true,
+    };
+  }
+
+  isSellableToggleLocked(_attributeId: string): boolean {
+    return this.editingGroupHasVariants();
+  }
+
+  isVariantAttributeSelectionLocked(attributeId: string): boolean {
+    if (!this.editingGroupHasVariants()) {
+      return false;
+    }
+
+    const selectedAttr = this.selectedAttributes().find((attr) => attr.id === attributeId);
+    return !!selectedAttr?.config.useInVariantCreation;
+  }
+
+  setSellableAttribute(attributeKey: string, value: boolean): void {
+    const attribute = this.attributesData().find((item) => item.key === attributeKey);
+    if (!attribute) return;
+
+    if (this.editingGroupHasVariants()) {
+      this.toast.error('Sellable behavior cannot be changed once variants exist.');
+      return;
+    }
+
+    const nextOverrides = { ...(this.attributeOverrides()[attributeKey] ?? {}) };
+    const globalValue = attribute.useInVariantCreation ?? ATTRIBUTE_BEHAVIOR_DEFAULTS.useInVariantCreation;
+    if (value === globalValue) {
+      delete nextOverrides.useInVariantCreation;
+    } else {
+      nextOverrides.useInVariantCreation = value;
+    }
+
+    delete nextOverrides.allowCustomerSelection;
+    delete nextOverrides.displayOnProductDetails;
+    delete nextOverrides.useInFilterSearch;
+
+    if (value) {
+      this.restoreAllValuesWhenEmpty(attribute);
+    }
+
+    this.storeAttributeOverrides(attributeKey, nextOverrides);
+  }
+
+  resetAttributeOverrides(attributeKey: string): void {
+    this.storeAttributeOverrides(attributeKey, {});
+  }
+
+  private storeAttributeOverrides(attributeKey: string, overrides: Partial<AttributeBehaviorFlags>): void {
+    const next = { ...this.attributeOverrides() };
+    if (Object.keys(overrides).length > 0) {
+      next[attributeKey] = overrides;
+    } else {
+      delete next[attributeKey];
+    }
+
+    this.attributeOverrides.set(next);
+    this.quickCreateForm.controls.attributeIds.updateValueAndValidity();
+  }
+
+  private restoreAllValuesWhenEmpty(attribute: AttributeDefinition): void {
+    if (!attribute._id || (this.selectedAttributeValues()[attribute._id] || []).length > 0) {
+      return;
+    }
+
+    this.selectedAttributeValues.set({
+      ...this.selectedAttributeValues(),
+      [attribute._id]: [...(attribute.allowedValues || [])],
+    });
+  }
+
+  getNonSelectableDefaultControl(attributeKey: string): FormControl<string> {
+    const existing = this.nonSelectableDefaultControls.get(attributeKey);
+    if (existing) {
+      return existing;
+    }
+
+    const control = new FormControl(this.nonSelectableDefaults()[attributeKey] ?? '', { nonNullable: true });
+    control.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((value) => {
+      this.nonSelectableDefaults.set({ ...this.nonSelectableDefaults(), [attributeKey]: value });
+    });
+    this.nonSelectableDefaultControls.set(attributeKey, control);
+    return control;
+  }
+
+  private applyAttributeConfigurationFromGroup(existing: Group | null): void {
+    const overrides: Record<string, Partial<AttributeBehaviorFlags>> = {};
+    (existing?.attributeOverrides || []).forEach(({ attributeKey, ...flags }) => {
+      if (typeof flags.useInVariantCreation === 'boolean') {
+        overrides[attributeKey] = { useInVariantCreation: flags.useInVariantCreation };
+      }
+    });
+    this.attributeOverrides.set(overrides);
+
+    const defaults = Object.fromEntries((existing?.defaultSelection || []).map((item) => [item.attributeId, item.valueId]));
+    this.nonSelectableDefaults.set(defaults);
+    this.nonSelectableDefaultControls.forEach((control, key) => control.setValue(defaults[key] ?? '', { emitEvent: false }));
+  }
+
+  private buildAttributeOverrides(): Array<Partial<AttributeBehaviorFlags> & { attributeKey: string }> {
+    if (!this.showAttributes()) {
+      return [];
+    }
+
+    const selectedByKey = new Map(this.selectedAttributes().map((attr) => [attr.key, attr]));
+    return Object.entries(this.attributeOverrides())
+      .filter(([key]) => selectedByKey.has(key))
+      .map(([attributeKey]) => {
+        const selected = selectedByKey.get(attributeKey)!;
+        const sellable = selected.config.useInVariantCreation;
+        return {
+          attributeKey,
+          useInVariantCreation: sellable,
+          allowCustomerSelection: sellable,
+          displayOnProductDetails: sellable,
+          useInFilterSearch: true,
+        };
+      });
+  }
+
+  private getAttributeConfigurationError(): string | null {
+    const attributes = this.selectedAttributes().filter((attr) => attr.selectedValues.length > 0);
+    if (attributes.length === 0) {
+      return null;
+    }
+
+    if (!attributes.some((attr) => attr.config.useInVariantCreation)) {
+      return 'Select at least one attribute that is used for variant creation.';
+    }
+
+    const singleValueViolation = attributes.find(
+      (attr) => !attr.config.useInVariantCreation && attr.valueMode === 'SINGLE' && attr.selectedValues.length > 1,
+    );
+    if (singleValueViolation) {
+      return `${singleValueViolation.name} accepts only one value.`;
+    }
+
+    const missingDefault = this.nonSelectableVariantAttributes().find((attr) => {
+      const valueId = this.nonSelectableDefaults()[attr.key];
+      return attr.selectedValues.length > 0 && (!valueId || !attr.selectedValues.includes(valueId));
+    });
+    return missingDefault
+      ? `Select a default value for ${missingDefault.name} because customers cannot choose it.`
+      : null;
+  }
+
+  private buildDisplayConfigPayload(): {
+    productDisplayMode: ProductDisplayMode;
+    primaryAttributeIds: string[];
+    defaultSelection: GroupDefaultSelection[];
+    defaultMeasure: GroupDefaultMeasure | null;
+  } {
+    return {
+      productDisplayMode: this.quickCreateForm.controls.productDisplayMode.value,
+      primaryAttributeIds: this.quickCreateForm.controls.primaryAttributeIds.value.filter(Boolean),
+      defaultSelection: this.buildDefaultSelection(),
+      defaultMeasure: this.buildDefaultMeasure(),
+    };
+  }
+
+  private validateDisplayConfigurationForSubmit(): boolean {
+    if (!this.showAttributes()) {
+      return true;
+    }
+
+    const error = this.getAttributeConfigurationError() ?? this.getDisplayConfigurationError();
+    if (error) {
+      this.toast.error(error);
+      return false;
+    }
+
+    return true;
+  }
+
+  private getDisplayConfigurationError(): string | null {
+    const mode = this.quickCreateForm.controls.productDisplayMode.value;
+
+    if (mode === 'SHOW_ONLY_PRIMARY_PRODUCTS') {
+      const selectedPrimary = this.quickCreateForm.controls.primaryAttributeIds.value.filter(Boolean);
+      return selectedPrimary.length ? null : 'Select at least one primary attribute for Primary Products mode.';
+    }
+
+    if (mode !== 'SHOW_ONLY_PRODUCT_GROUP') {
+      return null;
+    }
+
+    const attrId = String(this.quickCreateForm.controls.defaultAttributeId.value || '').trim();
+    const valueId = String(this.quickCreateForm.controls.defaultAttributeValueId.value || '').trim();
+    if (!!attrId !== !!valueId) {
+      return 'Select both default attribute and default attribute value, or leave both empty.';
+    }
+
+    return this.showDefaultWeight() ? this.getDefaultWeightError() : null;
+  }
+
+  private getDefaultWeightError(): string | null {
+    const rawQuantity = String(this.quickCreateForm.controls.defaultWeightQuantity.value || '').trim();
+    const hasUnit = !!String(this.quickCreateForm.controls.defaultWeightUnitId.value || '').trim();
+    const quantity = Number(rawQuantity);
+    const invalidQuantity = !!rawQuantity && (!Number.isFinite(quantity) || quantity <= 0);
+    if (invalidQuantity || (!rawQuantity && hasUnit)) {
+      return 'Enter a valid default weight quantity greater than 0, or leave default weight empty.';
+    }
+
+    return null;
   }
 
   @HostListener('window:resize')
@@ -366,7 +799,9 @@ export class QuickCreateGroupComponent implements OnInit {
         const existingValues = current[attr._id];
 
         if (!existingValues) {
-          next[attr._id] = [...allowedValues];
+          next[attr._id] = this.resolveEffectiveFlags(attr, this.attributeOverrides()[attr.key] ?? {}).useInVariantCreation
+            ? [...allowedValues]
+            : [];
           return;
         }
 
@@ -470,6 +905,7 @@ export class QuickCreateGroupComponent implements OnInit {
     // Reset variant tracking signals and re-enable all fields for creation
     this.editingGroupHasVariants.set(false);
     this.editingGroupVariantCount.set(0);
+    this.existingVariantMeasures.set([]);
     this.removeEditRestrictions();
     
     this.showModal.set(true);
@@ -492,20 +928,28 @@ export class QuickCreateGroupComponent implements OnInit {
     this.copySourceVariantsControl.setValue(false, { emitEvent: false });
     this.excludedFieldKeys.set(new Set(existing.excludedFieldKeys || []));
     this.showFieldSelection.set(false);
-    this.selectedAttributeValues.set(selectedValues);
+    this.applyAttributeConfigurationFromGroup(existing);
 
     // Check variant count to determine edit restrictions
     try {
       const response = await firstValueFrom(
-        this.variantsService.listVariants(existing._id, undefined, 1)
+        this.variantsService.listVariants(existing._id, undefined, 1000)
       );
       const variantCount = response.pagination.total;
       this.editingGroupHasVariants.set(variantCount > 0);
       this.editingGroupVariantCount.set(variantCount);
+      this.existingVariantMeasures.set(
+        (response.data || []).map((variant) => ({
+          quantity: Number(variant.quantity),
+          unitId: String(variant.unitId),
+          convertedQuantity: Number(variant.convertedQuantity),
+        })),
+      );
     } catch (err) {
       console.error('Failed to check variant count:', err);
       this.editingGroupHasVariants.set(false);
       this.editingGroupVariantCount.set(0);
+      this.existingVariantMeasures.set([]);
     }
 
     this.quickCreateForm.reset({
@@ -519,9 +963,18 @@ export class QuickCreateGroupComponent implements OnInit {
       baseUnitId: existing.baseUnitId || '',
       allowedUnitIds: resolvedAllowedUnitIds,
       taxProfileId: existing.taxProfileId || '',
+      barcodeValueSourceOverride: existing.barcodeValueSourceOverride || '',
       status: existing.status || 'ACTIVE',
       createDefaultVariant: false,
+      productDisplayMode: existing.productDisplayMode || 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: existing.primaryAttributeIds || [],
+      defaultAttributeId: existing.defaultSelection?.[0]?.attributeId || '',
+      defaultAttributeValueId: existing.defaultSelection?.[0]?.valueId || '',
+      ...this.applyDefaultWeightFromGroup(existing.defaultMeasure),
     });
+
+    // Apply after form reset so attributeIds are already present when sync effects run.
+    this.selectedAttributeValues.set(selectedValues);
 
     // Track original status for status change warning
     this.originalGroupStatus = existing.status || 'ACTIVE';
@@ -553,11 +1006,12 @@ export class QuickCreateGroupComponent implements OnInit {
     this.copySourceVariantsControl.setValue(false, { emitEvent: false });
     this.excludedFieldKeys.set(new Set(existing.excludedFieldKeys || []));
     this.showFieldSelection.set(false);
-    this.selectedAttributeValues.set(selectedValues);
+    this.applyAttributeConfigurationFromGroup(existing);
     
     // Reset variant tracking signals and re-enable all fields for cloning
     this.editingGroupHasVariants.set(false);
     this.editingGroupVariantCount.set(0);
+    this.existingVariantMeasures.set([]);
     this.removeEditRestrictions();
 
     this.quickCreateForm.reset({
@@ -571,9 +1025,18 @@ export class QuickCreateGroupComponent implements OnInit {
       baseUnitId: existing.baseUnitId || '',
       allowedUnitIds: resolvedAllowedUnitIds,
       taxProfileId: existing.taxProfileId || '',
+      barcodeValueSourceOverride: existing.barcodeValueSourceOverride || '',
       status: 'ACTIVE',
       createDefaultVariant: false,
+      productDisplayMode: existing.productDisplayMode || 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: existing.primaryAttributeIds || [],
+      defaultAttributeId: existing.defaultSelection?.[0]?.attributeId || '',
+      defaultAttributeValueId: existing.defaultSelection?.[0]?.valueId || '',
+      ...this.applyDefaultWeightFromGroup(existing.defaultMeasure),
     });
+
+    // Apply after form reset so attributeIds are already present when sync effects run.
+    this.selectedAttributeValues.set(selectedValues);
 
     this.loadSourceGroupImagesForClone(existing._id);
     this.loadCloneVariantAvailability(existing._id);
@@ -590,6 +1053,7 @@ export class QuickCreateGroupComponent implements OnInit {
     this.quickCreateForm.controls.groupType.disable();
     this.quickCreateForm.controls.categoryId.disable();
     this.quickCreateForm.controls.fieldGroupId.disable();
+    this.quickCreateForm.controls.attributeIds.disable();
     this.quickCreateForm.controls.pricingTemplateId.disable();
     this.quickCreateForm.controls.baseUnitId.disable();
   }
@@ -599,6 +1063,7 @@ export class QuickCreateGroupComponent implements OnInit {
     this.quickCreateForm.controls.groupType.enable();
     this.quickCreateForm.controls.categoryId.enable();
     this.quickCreateForm.controls.fieldGroupId.enable();
+    this.quickCreateForm.controls.attributeIds.enable();
     this.quickCreateForm.controls.pricingTemplateId.enable();
     this.quickCreateForm.controls.baseUnitId.enable();
   }
@@ -716,6 +1181,7 @@ export class QuickCreateGroupComponent implements OnInit {
     this.excludedFieldKeys.set(new Set());
     this.showFieldSelection.set(false);
     this.selectedAttributeValues.set({});
+    this.applyAttributeConfigurationFromGroup(null);
     this.groupImages.set([]);
     this.quickCreateForm.reset({
       name: '',
@@ -728,8 +1194,18 @@ export class QuickCreateGroupComponent implements OnInit {
       baseUnitId: '',
       allowedUnitIds: [],
       taxProfileId: '',
+      barcodeValueSourceOverride: '',
+      status: 'ACTIVE',
       createDefaultVariant: false,
+      productDisplayMode: 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: [],
+      defaultAttributeId: '',
+      defaultAttributeValueId: '',
+      defaultWeightQuantity: '',
+      defaultWeightUnitId: '',
     });
+    this.defaultWeightPick.setValue('', { emitEvent: false });
+    this.existingVariantMeasures.set([]);
     this.closed.emit();
   }
 
@@ -756,6 +1232,16 @@ export class QuickCreateGroupComponent implements OnInit {
 
   toggleAttribute(attrId: string, checked: boolean): void {
     const currentIds = this.attributeIds$();
+
+    if (!checked && this.editingGroupHasVariants()) {
+      const selectedAttr = this.selectedAttributes().find((attr) => attr.id === attrId);
+      if (selectedAttr?.config.useInVariantCreation) {
+        this.toast.error(
+          `Cannot unselect ${selectedAttr.name}. Existing variants are using this attribute.`,
+        );
+        return;
+      }
+    }
     
     if (checked) {
       // Add attribute
@@ -773,6 +1259,14 @@ export class QuickCreateGroupComponent implements OnInit {
   }
 
   toggleAttributeValue(attrId: string, value: string, checked: boolean): void {
+    if (this.isVariantAttributeSelectionLocked(attrId)) {
+      const selectedAttr = this.selectedAttributes().find((attr) => attr.id === attrId);
+      this.toast.error(
+        `Cannot change values for ${selectedAttr?.name || 'this attribute'}. Existing variants are using this attribute.`,
+      );
+      return;
+    }
+
     const current = { ...this.selectedAttributeValues() };
     const selected = new Set(current[attrId] || []);
 
@@ -803,10 +1297,22 @@ export class QuickCreateGroupComponent implements OnInit {
     });
     this.attributeValueControls.set(key, control);
 
+    if (this.isVariantAttributeSelectionLocked(attrId)) {
+      control.disable({ emitEvent: false });
+    }
+
     return control;
   }
 
   selectAllAttributeValues(attrId: string): void {
+    if (this.isVariantAttributeSelectionLocked(attrId)) {
+      const selectedAttr = this.selectedAttributes().find((attr) => attr.id === attrId);
+      this.toast.error(
+        `Cannot change values for ${selectedAttr?.name || 'this attribute'}. Existing variants are using this attribute.`,
+      );
+      return;
+    }
+
     const attr = this.attributesData().find((item) => item._id === attrId);
     if (!attr?._id) return;
 
@@ -981,10 +1487,7 @@ export class QuickCreateGroupComponent implements OnInit {
           })),
         }));
 
-        this.variantsService.createVariants({
-          groupId: targetGroupId,
-          variants: variantsPayload,
-        }).subscribe({
+        this.variantsService.createVariantsInBatches(targetGroupId, variantsPayload).subscribe({
           next: () => done(),
           error: () => {
             this.toast.warning('Group cloned, but failed to copy variants.');
@@ -1021,6 +1524,10 @@ export class QuickCreateGroupComponent implements OnInit {
       return;
     }
 
+    if (!this.validateDisplayConfigurationForSubmit()) {
+      return;
+    }
+
     const name = this.quickCreateForm.controls.name.value.trim();
     const categoryId = this.quickCreateForm.controls.categoryId.value.trim();
     if (!name || !categoryId) {
@@ -1029,6 +1536,8 @@ export class QuickCreateGroupComponent implements OnInit {
     }
 
     this.submitting.set(true);
+
+    const displayConfig = this.buildDisplayConfigPayload();
 
     const payload = {
       name,
@@ -1041,6 +1550,8 @@ export class QuickCreateGroupComponent implements OnInit {
       baseUnitId: this.trimmedOrUndefined(this.quickCreateForm.controls.baseUnitId.value),
       allowedUnitIds: this.quickCreateForm.controls.allowedUnitIds.value.filter(Boolean),
       taxProfileId: this.getTaxProfilePayloadValue(),
+      barcodeValueSourceOverride:
+        this.quickCreateForm.controls.barcodeValueSourceOverride.value || null,
       status: this.quickCreateForm.controls.status.value || 'ACTIVE',
       createDefaultVariant: this.quickCreateForm.controls.createDefaultVariant.value,
       excludedFieldKeys: [...this.excludedFieldKeys()],
@@ -1052,6 +1563,8 @@ export class QuickCreateGroupComponent implements OnInit {
           values: attr.selectedValues,
         }))
         .filter((axis) => axis.values.length > 0),
+      attributeOverrides: this.buildAttributeOverrides(),
+      ...displayConfig,
     };
 
     const editId = this.editingGroupId();
@@ -1096,6 +1609,8 @@ export class QuickCreateGroupComponent implements OnInit {
           this.quickCreateForm.controls.allowedUnitIds.value.filter(Boolean),
         ),
         taxProfileId: this.getTaxProfilePayloadValue() || null,
+        barcodeValueSourceOverride:
+          this.quickCreateForm.controls.barcodeValueSourceOverride.value || null,
         status: this.quickCreateForm.controls.status.value || sourceGroup.status || 'ACTIVE',
         optionAxes: this.selectedAttributes()
           .map((attr) => ({
@@ -1104,6 +1619,9 @@ export class QuickCreateGroupComponent implements OnInit {
             values: attr.selectedValues,
           }))
           .filter((axis) => axis.values.length > 0),
+        attributeOverrides: this.buildAttributeOverrides(),
+        ...displayConfig,
+        defaultVariantId: sourceGroup.defaultVariantId || null,
       };
 
       this.groupsService.updateGroup(editId, updatePayload).subscribe({
@@ -1244,6 +1762,8 @@ export class QuickCreateGroupComponent implements OnInit {
 
     this.previewLoading.set(true);
 
+    const displayConfig = this.buildDisplayConfigPayload();
+
     const payload = {
       categoryId,
       fieldGroupId: this.trimmedOrUndefined(this.quickCreateForm.controls.fieldGroupId.value),
@@ -1252,6 +1772,7 @@ export class QuickCreateGroupComponent implements OnInit {
       baseUnitId: this.trimmedOrUndefined(this.quickCreateForm.controls.baseUnitId.value),
       taxProfileId: this.getTaxProfilePreviewValue(),
       groupType: this.trimmedOrUndefined(this.quickCreateForm.controls.groupType.value),
+      ...displayConfig,
     };
 
     this.groupsService.previewQuickCreate(payload).subscribe({
@@ -1400,6 +1921,7 @@ export class QuickCreateGroupComponent implements OnInit {
 
     this.groupsService.getUnits().subscribe({
       next: (units: Unit[]) => {
+        this.unitsData.set(units);
         this.units.set(units.map((unit) => ({ value: unit._id, label: unit.symbol ? unit.name + ' (' + unit.symbol + ')' : unit.name })));
       },
       error: (err) => {
@@ -1493,7 +2015,7 @@ export class QuickCreateGroupComponent implements OnInit {
     const selectedValues: Record<string, string[]> = {};
     const selectedIds: string[] = [];
 
-    (existing.optionAxes || []).forEach((axis) => {
+    [...(existing.optionAxes || []), ...(existing.productAttributes || [])].forEach((axis) => {
       const axisKey = this.normalizeToken(axis.key);
       const axisLabel = this.normalizeToken(axis.label);
       const matched = byKey.get(axisKey) || byName.get(axisLabel);

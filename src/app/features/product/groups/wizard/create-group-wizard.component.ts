@@ -1,6 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, DestroyRef, inject, OnInit, Output, EventEmitter, signal, ViewChild } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   FormArray,
   FormBuilder,
@@ -35,6 +35,8 @@ import {
   Category,
   Field,
   FieldGroup,
+  GroupDefaultSelection,
+  ProductDisplayMode,
   Group,
   GroupPayload,
   GroupsService,
@@ -74,6 +76,14 @@ export interface GroupWizardPrefillContext {
   };
   baseUnitId: string;
   allowedUnitIds?: string[];
+  productDisplayMode?: ProductDisplayMode;
+  primaryAttributeIds?: string[];
+  defaultSelection?: GroupDefaultSelection[];
+  optionAxes?: Array<{
+    key: string;
+    label: string;
+    values: string[];
+  }>;
   /** When set, wizard runs in bulk-row mode: no API call, emits rowUpdated */
   bulkRowIndex?: number;
   /** Mode for bulk-row operations: 'bulk-row' for Add More, 'bulk-row-publish' for Publish action */
@@ -162,6 +172,7 @@ export class CreateGroupWizardComponent implements OnInit {
   readonly selectedExtraFieldIds = signal<string[]>([]);
   readonly formulaTarget = signal<FormulaTarget>('sellingPrice');
   readonly showAdvancedFormulaTools = signal(false);
+  readonly displayOptionAxes = signal<Array<{ key: string; label: string; values: string[] }>>([]);
   readonly simpleBaseCostKey = signal<string>('');
   readonly simpleMarginPercent = signal<number>(20);
   readonly simpleAnchorPercent = signal<number>(5);
@@ -182,8 +193,13 @@ export class CreateGroupWizardComponent implements OnInit {
     name: ['', [Validators.required, Validators.minLength(2)]],
     description: [''],
     groupType: ['MEASURED' as 'MEASURED' | 'ATTRIBUTE' | 'HYBRID', [Validators.required]],
+    productDisplayMode: ['SHOW_ALL_VARIANTS' as ProductDisplayMode, [Validators.required]],
+    primaryAttributeIds: [[] as string[]],
+    defaultAttributeId: [''],
+    defaultAttributeValueId: [''],
     categoryId: ['', [Validators.required]],
     taxProfileId: [''],
+    barcodeValueSourceOverride: ['' as '' | 'VENBUZ_GENERATED' | 'SKU' | 'MANUAL'],
   });
 
   readonly selectionForm = this.fb.group({
@@ -256,6 +272,58 @@ export class CreateGroupWizardComponent implements OnInit {
     { label: 'Attribute (by Color/Size)', value: 'ATTRIBUTE' },
     { label: 'Hybrid (Measured + Attribute)', value: 'HYBRID' },
   ];
+
+  readonly productDisplayModeOptions: GomSelectOption[] = [
+    { label: 'Show Only Product Group', value: 'SHOW_ONLY_PRODUCT_GROUP' },
+    { label: 'Show Only Primary Products', value: 'SHOW_ONLY_PRIMARY_PRODUCTS' },
+    { label: 'Show All Variants', value: 'SHOW_ALL_VARIANTS' },
+  ];
+
+  readonly groupType$ = toSignal(this.basicForm.controls.groupType.valueChanges, {
+    initialValue: this.basicForm.controls.groupType.value,
+  });
+  readonly displayMode$ = toSignal(this.basicForm.controls.productDisplayMode.valueChanges, {
+    initialValue: this.basicForm.controls.productDisplayMode.value,
+  });
+  readonly defaultAttributeId$ = toSignal(this.basicForm.controls.defaultAttributeId.valueChanges, {
+    initialValue: this.basicForm.controls.defaultAttributeId.value,
+  });
+
+  readonly canConfigureDisplayMode = computed(() => {
+    const groupType = this.groupType$();
+    return groupType === 'ATTRIBUTE' || groupType === 'HYBRID';
+  });
+
+  readonly showPrimaryAttributeSelection = computed(() =>
+    this.canConfigureDisplayMode()
+    && this.displayMode$() === 'SHOW_ONLY_PRIMARY_PRODUCTS'
+  );
+
+  readonly showDefaultSelection = computed(() =>
+    this.canConfigureDisplayMode()
+    && this.displayMode$() === 'SHOW_ONLY_PRODUCT_GROUP'
+  );
+
+  readonly displayAttributeOptions = computed<GomSelectOption[]>(() =>
+    this.displayOptionAxes().map((axis) => ({
+      label: axis.label || axis.key,
+      value: axis.key,
+    }))
+  );
+
+  readonly defaultDisplayValueOptions = computed<GomSelectOption[]>(() => {
+    const attributeKey = String(this.defaultAttributeId$() || '').trim();
+    if (!attributeKey) {
+      return [];
+    }
+
+    const axis = this.displayOptionAxes().find((item) => item.key === attributeKey);
+    if (!axis) {
+      return [];
+    }
+
+    return axis.values.map((value) => ({ label: value, value }));
+  });
 
   readonly selectedFieldGroups = computed<FieldGroup[]>(() => {
     const selectedIds = this.selectedFieldGroupIds();
@@ -362,6 +430,34 @@ export class CreateGroupWizardComponent implements OnInit {
     this.simpleAnchorPercentControl.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((value) => this.onSimpleAnchorPercentChange(value));
+
+    this.basicForm.controls.groupType.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((groupType) => {
+        if (groupType !== 'ATTRIBUTE' && groupType !== 'HYBRID') {
+          this.basicForm.controls.productDisplayMode.setValue('SHOW_ALL_VARIANTS');
+          this.basicForm.controls.primaryAttributeIds.setValue([], { emitEvent: false });
+          this.basicForm.controls.defaultAttributeId.setValue('');
+          this.basicForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+        }
+      });
+
+    this.basicForm.controls.productDisplayMode.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((mode) => {
+        if (mode !== 'SHOW_ONLY_PRIMARY_PRODUCTS') {
+          this.basicForm.controls.primaryAttributeIds.setValue([], { emitEvent: false });
+        }
+
+        if (mode !== 'SHOW_ONLY_PRODUCT_GROUP') {
+          this.basicForm.controls.defaultAttributeId.setValue('');
+          this.basicForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+        }
+      });
+
+    this.basicForm.controls.defaultAttributeId.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.syncDisplaySelectionControls());
   }
 
   private loadData(): void {
@@ -434,12 +530,38 @@ export class CreateGroupWizardComponent implements OnInit {
     const fieldGroupId = String(context.fieldGroupId || '').trim();
     const baseUnitId = String(context.baseUnitId || '').trim();
 
+    const optionAxes = Array.isArray(context.optionAxes)
+      ? context.optionAxes
+        .map((axis) => ({
+          key: String(axis?.key || '').trim(),
+          label: String(axis?.label || '').trim(),
+          values: Array.isArray(axis?.values)
+            ? axis.values.map((value) => String(value || '').trim()).filter(Boolean)
+            : [],
+        }))
+        .filter((axis) => !!axis.key)
+      : [];
+
+    const defaultSelection = Array.isArray(context.defaultSelection)
+      ? context.defaultSelection[0]
+      : null;
+
+    this.displayOptionAxes.set(optionAxes);
+
     this.basicForm.patchValue({
       name: String(context.name || '').trim(),
       description: String(context.description || ''),
+      productDisplayMode: context.productDisplayMode || 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: Array.isArray(context.primaryAttributeIds)
+        ? context.primaryAttributeIds.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      defaultAttributeId: String(defaultSelection?.attributeId || '').trim(),
+      defaultAttributeValueId: String(defaultSelection?.valueId || '').trim(),
       categoryId,
       taxProfileId,
     });
+
+    this.syncDisplaySelectionControls();
 
     if (categoryId) this.onCategoryChange(categoryId);
 
@@ -522,12 +644,39 @@ export class CreateGroupWizardComponent implements OnInit {
   private applyEdit(existing: Group): void {
     this.editingGroupId.set(existing._id);
 
+    this.displayOptionAxes.set(
+      Array.isArray(existing.optionAxes)
+        ? existing.optionAxes
+          .map((axis) => ({
+            key: String(axis?.key || '').trim(),
+            label: String(axis?.label || '').trim(),
+            values: Array.isArray(axis?.values)
+              ? axis.values.map((value) => String(value || '').trim()).filter(Boolean)
+              : [],
+          }))
+          .filter((axis) => !!axis.key)
+        : []
+    );
+
+    const defaultSelection = Array.isArray(existing.defaultSelection)
+      ? existing.defaultSelection[0]
+      : null;
+
     this.basicForm.patchValue({
       name: existing.name,
       description: existing.description || '',
+      groupType: existing.groupType || 'MEASURED',
+      productDisplayMode: existing.productDisplayMode || 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: Array.isArray(existing.primaryAttributeIds)
+        ? existing.primaryAttributeIds.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      defaultAttributeId: String(defaultSelection?.attributeId || '').trim(),
+      defaultAttributeValueId: String(defaultSelection?.valueId || '').trim(),
       categoryId: existing.categoryId,
       taxProfileId: existing.taxProfileId || '',
+      barcodeValueSourceOverride: existing.barcodeValueSourceOverride || '',
     });
+    this.syncDisplaySelectionControls();
     this.editingQuantity.set(existing.quantity || 1);
 
     this.selectedFieldGroupIds.set([existing.fieldGroupId]);
@@ -920,6 +1069,10 @@ export class CreateGroupWizardComponent implements OnInit {
       return;
     }
 
+    if (!this.validateDisplayConfigurationForSubmit()) {
+      return;
+    }
+
     // --- Bulk-row mode: just emit updated row data back, no API call ---
     const bulkIdx = this.bulkRowIndex();
     if (bulkIdx !== null) {
@@ -1120,6 +1273,7 @@ export class CreateGroupWizardComponent implements OnInit {
     this.selectedFieldGroupIds.set([]);
     this.hiddenGroupFieldKeys.set(new Set());
     this.selectedExtraFieldIds.set([]);
+    this.displayOptionAxes.set([]);
     this.allowedUnitIds.set([]);
     this.formulaTarget.set('sellingPrice');
     this.showAdvancedFormulaTools.set(false);
@@ -1134,7 +1288,17 @@ export class CreateGroupWizardComponent implements OnInit {
     this.simpleMarginPercentControl.setValue('20', { emitEvent: false });
     this.simpleAnchorPercentControl.setValue('5', { emitEvent: false });
     this.errorMessage.set(null);
-    this.basicForm.reset({ name: '', description: '', categoryId: '', taxProfileId: '' });
+    this.basicForm.reset({
+      name: '',
+      description: '',
+      productDisplayMode: 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: [],
+      defaultAttributeId: '',
+      defaultAttributeValueId: '',
+      categoryId: '',
+      taxProfileId: '',
+      barcodeValueSourceOverride: '',
+    });
     this.basicForm.controls.groupType.setValue('MEASURED');
     this.descEditor?.clear();
     this.selectionForm.reset({ fieldGroupId: '' });
@@ -1176,7 +1340,14 @@ export class CreateGroupWizardComponent implements OnInit {
       baseUnitId,
       allowedUnitIds: [...allowedUnitIds],
       taxProfileId,
+      barcodeValueSourceOverride:
+        (this.basicForm.controls.barcodeValueSourceOverride.value || null),
       status: 'ACTIVE',
+      productDisplayMode: this.canConfigureDisplayMode()
+        ? (this.basicForm.controls.productDisplayMode.value || 'SHOW_ALL_VARIANTS')
+        : 'SHOW_ALL_VARIANTS',
+      primaryAttributeIds: this.buildPrimaryAttributeIds(),
+      defaultSelection: this.buildDefaultSelection(),
     };
 
     if (!editingGroupId) {
@@ -1335,5 +1506,91 @@ export class CreateGroupWizardComponent implements OnInit {
     const anchorFormula = anchorPercent > 0 ? `sellingPrice * ${anchorMultiplier}` : 'sellingPrice';
 
     return { actualPrice: actualFormula, sellingPrice: sellingFormula, anchorPrice: anchorFormula };
+  }
+
+  private syncDisplaySelectionControls(): void {
+    const validAttributeKeys = new Set(
+      this.displayAttributeOptions().map((option) => String(option.value || '').trim())
+    );
+
+    const currentPrimary = this.basicForm.controls.primaryAttributeIds.value || [];
+    const nextPrimary = currentPrimary
+      .map((item) => String(item || '').trim())
+      .filter((item) => validAttributeKeys.has(item));
+
+    if (nextPrimary.length !== currentPrimary.length) {
+      this.basicForm.controls.primaryAttributeIds.setValue(nextPrimary, { emitEvent: false });
+    }
+
+    const attributeId = String(this.basicForm.controls.defaultAttributeId.value || '').trim();
+    if (attributeId && !validAttributeKeys.has(attributeId)) {
+      this.basicForm.controls.defaultAttributeId.setValue('');
+      this.basicForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+      return;
+    }
+
+    const validValues = new Set(this.defaultDisplayValueOptions().map((option) => String(option.value || '').trim()));
+    const valueId = String(this.basicForm.controls.defaultAttributeValueId.value || '').trim();
+    if (valueId && !validValues.has(valueId)) {
+      this.basicForm.controls.defaultAttributeValueId.setValue('', { emitEvent: false });
+    }
+  }
+
+  private buildPrimaryAttributeIds(): string[] {
+    if (!this.canConfigureDisplayMode() || this.basicForm.controls.productDisplayMode.value !== 'SHOW_ONLY_PRIMARY_PRODUCTS') {
+      return [];
+    }
+
+    const validAttributeKeys = new Set(
+      this.displayAttributeOptions().map((option) => String(option.value || '').trim())
+    );
+
+    return (this.basicForm.controls.primaryAttributeIds.value || [])
+      .map((item) => String(item || '').trim())
+      .filter((item) => validAttributeKeys.has(item));
+  }
+
+  private buildDefaultSelection(): GroupDefaultSelection[] {
+    if (!this.canConfigureDisplayMode() || this.basicForm.controls.productDisplayMode.value !== 'SHOW_ONLY_PRODUCT_GROUP') {
+      return [];
+    }
+
+    const attributeId = String(this.basicForm.controls.defaultAttributeId.value || '').trim();
+    const valueId = String(this.basicForm.controls.defaultAttributeValueId.value || '').trim();
+    if (!attributeId || !valueId) {
+      return [];
+    }
+
+    return [{ attributeId, valueId }];
+  }
+
+  private validateDisplayConfigurationForSubmit(): boolean {
+    if (!this.canConfigureDisplayMode()) {
+      return true;
+    }
+
+    const mode = this.basicForm.controls.productDisplayMode.value;
+    const configuredAxes = this.displayOptionAxes();
+    if (!configuredAxes.length && mode !== 'SHOW_ALL_VARIANTS') {
+      this.errorMessage.set('Display mode requires option axes. Configure attribute options before selecting this mode.');
+      return false;
+    }
+
+    if (mode === 'SHOW_ONLY_PRIMARY_PRODUCTS' && this.buildPrimaryAttributeIds().length === 0) {
+      this.errorMessage.set('Select at least one primary attribute for Primary Products mode.');
+      return false;
+    }
+
+    if (mode === 'SHOW_ONLY_PRODUCT_GROUP') {
+      const attributeId = String(this.basicForm.controls.defaultAttributeId.value || '').trim();
+      const valueId = String(this.basicForm.controls.defaultAttributeValueId.value || '').trim();
+      if ((attributeId && !valueId) || (!attributeId && valueId)) {
+        this.errorMessage.set('Select both default attribute and default value, or leave both empty.');
+        return false;
+      }
+    }
+
+    this.errorMessage.set(null);
+    return true;
   }
 }

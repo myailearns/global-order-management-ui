@@ -18,6 +18,7 @@ const TENANT_ROUTE_PREFIXES = [
   '/tax-profiles',
   '/formulas',
   '/stock',
+  '/vendors',
   '/customers',
   '/customers-insights',
   '/customer-groups',
@@ -31,6 +32,7 @@ const TENANT_ROUTE_PREFIXES = [
   '/tenant-account',
   '/tenant-access',
   '/tenant/templates',
+  '/settings',
   '/media',
 ] as const;
 function isTenantApiRequest(url: string): boolean {

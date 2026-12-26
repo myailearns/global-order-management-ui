@@ -1,0 +1,158 @@
+<section class="settings-page">
+  <header class="settings-page__header">
+    <gom-page-heading navRoute="/settings/barcode-configs"></gom-page-heading>
+    <p>{{ 'barcodeSettings.description' | translate }}</p>
+  </header>
+
+  @if (errorMessage()) {
+    <div class="settings-page__error" role="alert">
+      <span>{{ errorMessage() }}</span>
+      @if (!loading()) {
+        <gom-lib-button type="button" variant="ghost" (buttonClick)="load()">
+          {{ 'barcodeSettings.actions.retry' | translate }}
+        </gom-lib-button>
+      }
+    </div>
+  }
+
+  @if (loading()) {
+    <gom-lib-card>
+      <div class="settings-page__loading" aria-live="polite">
+        <i class="ri-loader-4-line settings-page__spinner" aria-hidden="true"></i>
+        <span>{{ 'barcodeSettings.messages.loading' | translate }}</span>
+      </div>
+    </gom-lib-card>
+  } @else {
+    <form class="settings-form" [formGroup]="form" (ngSubmit)="save()">
+      <gom-lib-card>
+        <section class="settings-section" aria-labelledby="automatic-barcode-heading">
+          <div class="settings-section__heading">
+            <div>
+              <h2 id="automatic-barcode-heading">{{ 'barcodeSettings.automatic.title' | translate }}</h2>
+              <p>{{ 'barcodeSettings.automatic.description' | translate }}</p>
+            </div>
+            <div class="radio-group radio-group--horizontal" role="radiogroup" aria-labelledby="automatic-barcode-heading">
+              <label class="radio-option" [class.radio-option--selected]="form.controls.autoGenerateBarcode.value">
+                <input
+                  type="radio"
+                  name="autoGenerateBarcode"
+                  [checked]="form.controls.autoGenerateBarcode.value"
+                  [disabled]="!canEdit()"
+                  (change)="setAutoGenerate(true)"
+                />
+                <span>{{ 'common.yes' | translate }}</span>
+              </label>
+              <label class="radio-option" [class.radio-option--selected]="!form.controls.autoGenerateBarcode.value">
+                <input
+                  type="radio"
+                  name="autoGenerateBarcode"
+                  [checked]="!form.controls.autoGenerateBarcode.value"
+                  [disabled]="!canEdit()"
+                  (change)="setAutoGenerate(false)"
+                />
+                <span>{{ 'common.no' | translate }}</span>
+              </label>
+            </div>
+          </div>
+          <p class="settings-section__hint">
+            {{ (form.controls.autoGenerateBarcode.value
+              ? 'barcodeSettings.automatic.yesHint'
+              : 'barcodeSettings.automatic.noHint') | translate }}
+          </p>
+        </section>
+      </gom-lib-card>
+
+      <gom-lib-card>
+        <section class="settings-section" aria-labelledby="barcode-type-heading">
+          <div>
+            <h2 id="barcode-type-heading">{{ 'barcodeSettings.type.title' | translate }}</h2>
+            <p>{{ 'barcodeSettings.type.description' | translate }}</p>
+          </div>
+          <gom-lib-select
+            [label]="'barcodeSettings.type.label' | translate"
+            [options]="barcodeTypes"
+            [formControl]="form.controls.barcodeType"
+            [disabled]="!canEdit()"
+          ></gom-lib-select>
+          <p class="settings-section__hint">{{ 'barcodeSettings.type.supportedHint' | translate }}</p>
+        </section>
+      </gom-lib-card>
+
+      <gom-lib-card>
+        <section class="settings-section" aria-labelledby="barcode-source-heading">
+          <div>
+            <h2 id="barcode-source-heading">{{ 'barcodeSettings.source.title' | translate }}</h2>
+            <p>{{ 'barcodeSettings.source.description' | translate }}</p>
+          </div>
+          <div class="radio-group radio-group--cards" role="radiogroup" aria-labelledby="barcode-source-heading">
+            @for (source of barcodeSources; track source.value) {
+              <label
+                class="radio-option radio-option--card"
+                [class.radio-option--selected]="form.controls.barcodeValueSource.value === source.value"
+              >
+                <input
+                  type="radio"
+                  name="barcodeValueSource"
+                  [value]="source.value"
+                  [checked]="form.controls.barcodeValueSource.value === source.value"
+                  [disabled]="!canEdit()"
+                  (change)="setBarcodeSource(source.value)"
+                />
+                <span>
+                  <strong>{{ source.labelKey | translate }}</strong>
+                  <small>{{ source.descriptionKey | translate }}</small>
+                </span>
+              </label>
+            }
+          </div>
+          <p class="settings-section__hint">{{ 'barcodeSettings.source.manualEntryHint' | translate }}</p>
+        </section>
+      </gom-lib-card>
+
+      @if (showsStartingNumber()) {
+        <gom-lib-card>
+          <section class="settings-section" aria-labelledby="starting-number-heading">
+            <div>
+              <h2 id="starting-number-heading">{{ 'barcodeSettings.startingNumber.title' | translate }}</h2>
+              <p>{{ 'barcodeSettings.startingNumber.description' | translate }}</p>
+            </div>
+            <gom-lib-input
+              type="text"
+              inputmode="numeric"
+              [label]="'barcodeSettings.startingNumber.label' | translate"
+              placeholder="200000000001"
+              [formControl]="form.controls.startingNumber"
+              [required]="true"
+              [disabled]="!canEdit() || sequenceStarted()"
+              [error]="startingNumberError()"
+              [hint]="'barcodeSettings.startingNumber.hint' | translate"
+            ></gom-lib-input>
+            @if (sequenceStarted()) {
+              <p class="settings-section__notice">
+                {{ 'barcodeSettings.startingNumber.lockedHint' | translate }}
+              </p>
+            }
+          </section>
+        </gom-lib-card>
+      }
+
+      <div class="settings-page__actions">
+        <gom-lib-button
+          type="button"
+          variant="secondary"
+          [disabled]="saving() || !hasChanges()"
+          (buttonClick)="cancel()"
+        >
+          {{ 'barcodeSettings.actions.cancel' | translate }}
+        </gom-lib-button>
+        <gom-lib-button
+          type="submit"
+          variant="primary"
+          [disabled]="saving() || !canEdit() || !hasChanges() || form.invalid"
+        >
+          {{ (saving() ? 'barcodeSettings.actions.saving' : 'barcodeSettings.actions.save') | translate }}
+        </gom-lib-button>
+      </div>
+    </form>
+  }
+</section>

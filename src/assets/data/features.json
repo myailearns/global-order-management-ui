@@ -500,7 +500,7 @@
     "module": "product",
     "description": "Create new stock entries",
     "planAvailability": ["STARTER", "GROWTH", "SCALE"],
-    "dependencies": [],
+    "dependencies": ["vendor.list"],
     "actions": ["create"]
   },
   {
@@ -828,6 +828,51 @@
     "actions": ["delete"]
   },
   {
+    "featureKey": "vendor.list",
+    "displayName": "View Vendors",
+    "module": "vendors",
+    "description": "List and view all vendors",
+    "planAvailability": ["STARTER", "GROWTH", "SCALE"],
+    "dependencies": [],
+    "actions": ["view", "search", "filter"]
+  },
+  {
+    "featureKey": "vendor.view",
+    "displayName": "View Vendor",
+    "module": "vendors",
+    "description": "View a vendor",
+    "planAvailability": ["STARTER", "GROWTH", "SCALE"],
+    "dependencies": ["vendor.list"],
+    "actions": ["view"]
+  },
+  {
+    "featureKey": "vendor.create",
+    "displayName": "Create Vendor",
+    "module": "vendors",
+    "description": "Create new vendors",
+    "planAvailability": ["STARTER", "GROWTH", "SCALE"],
+    "dependencies": ["vendor.list"],
+    "actions": ["create"]
+  },
+  {
+    "featureKey": "vendor.edit",
+    "displayName": "Edit Vendor",
+    "module": "vendors",
+    "description": "Edit existing vendors",
+    "planAvailability": ["STARTER", "GROWTH", "SCALE"],
+    "dependencies": ["vendor.list"],
+    "actions": ["edit", "update"]
+  },
+  {
+    "featureKey": "vendor.delete",
+    "displayName": "Delete Vendor",
+    "module": "vendors",
+    "description": "Delete vendors",
+    "planAvailability": ["SCALE"],
+    "dependencies": ["vendor.list"],
+    "actions": ["delete"]
+  },
+  {
     "featureKey": "employees.view",
     "displayName": "View Employees",
     "module": "account-management",
@@ -979,5 +1024,23 @@
     "planAvailability": ["GROWTH", "SCALE"],
     "dependencies": [],
     "actions": ["upload", "delete", "list"]
+  },
+  {
+    "featureKey": "barcode.config",
+    "displayName": "Barcode Configs",
+    "module": "settings",
+    "description": "Access barcode configuration settings",
+    "planAvailability": ["STARTER", "GROWTH", "SCALE"],
+    "dependencies": [],
+    "actions": ["config"]
+  },
+  {
+    "featureKey": "sku.config",
+    "displayName": "SKU Configs",
+    "module": "settings",
+    "description": "Access SKU configuration settings",
+    "planAvailability": ["STARTER", "GROWTH", "SCALE"],
+    "dependencies": [],
+    "actions": ["config"]
   }
 ]

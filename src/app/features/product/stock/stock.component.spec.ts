@@ -7,10 +7,12 @@ import { GomAlertToastService } from '@gomlibs/ui';
 import { AuthSessionService } from '../../../core/auth/auth-session.service';
 import { StockComponent } from './stock.component';
 import { Group, StockService } from './stock.service';
+import { VendorsService } from '../../vendor/vendors/vendors.service';
 
 describe('StockComponent', () => {
   let component: StockComponent;
   let stockService: jasmine.SpyObj<StockService>;
+  let vendorsService: jasmine.SpyObj<VendorsService>;
 
   const activeGroup = (
     id: string,
@@ -43,6 +45,28 @@ describe('StockComponent', () => {
     stockService.addStock.and.returnValue(of({ success: true, data: {} } as any));
     stockService.listVariantsByGroup.and.returnValue(of({ data: [] } as any));
     stockService.getVariantStockSummary.and.returnValue(of({ data: [] } as any));
+    vendorsService = jasmine.createSpyObj<VendorsService>('VendorsService', ['list']);
+    vendorsService.list.and.returnValue(of({
+      success: true,
+      data: [
+        {
+          _id: 'vendor-1',
+          name: 'Active Vendor',
+          phone: '9000000001',
+          status: 'ACTIVE',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      pagination: {
+        page: 1,
+        limit: 5000,
+        total: 1,
+        hasMore: false,
+        totalPages: 1,
+        canLoadAll: true,
+      },
+    }));
 
     TestBed.configureTestingModule({
       providers: [
@@ -50,6 +74,10 @@ describe('StockComponent', () => {
         {
           provide: StockService,
           useValue: stockService,
+        },
+        {
+          provide: VendorsService,
+          useValue: vendorsService,
         },
         {
           provide: GomAlertToastService,
@@ -138,14 +166,39 @@ describe('StockComponent', () => {
       },
     ]);
     component.variantAllocationQtys.set({ 'gold-drop-low-500ml': 10 });
+    component.addStockForm.controls.vendorId.setValue('vendor-1');
 
     component.saveAddStock();
 
-    expect(stockService.addStock).toHaveBeenCalledWith(expect.objectContaining({
+    expect(stockService.addStock).toHaveBeenCalledWith(jasmine.objectContaining({
       groupId: 'hybrid-group',
       variantId: 'gold-drop-low-500ml',
       quantity: 5000,
       unitId: 'millilitre',
+      vendorId: 'vendor-1',
     }));
+  });
+
+  it('only exposes active vendors for new stock entries', () => {
+    component.vendors.set([
+      {
+        _id: 'vendor-active',
+        name: 'Active Vendor',
+        phone: '9000000001',
+        status: 'ACTIVE',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        _id: 'vendor-inactive',
+        name: 'Inactive Vendor',
+        phone: '9000000002',
+        status: 'INACTIVE',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ]);
+
+    expect(component.activeVendorOptions().map((option) => option.value)).toEqual(['vendor-active']);
   });
 });
