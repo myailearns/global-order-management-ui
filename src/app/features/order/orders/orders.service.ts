@@ -119,6 +119,9 @@ export interface TenantConfigPayload {
   paymentOptions?: TenantPaymentOptionsConfig;
   createOrderConfig?: {
     enableOfflineStorage?: boolean;
+    syncCategoryImages?: boolean;
+    syncProductImages?: boolean;
+    productImageSyncMode?: 'THUMBNAIL' | 'FIRST_IMAGE' | 'ALL_IMAGES';
     requireMemberForBilling?: boolean;
     paymentStatuses?: {
       pickup?: string[];
@@ -151,6 +154,13 @@ export interface ProductsTabGroupSummary {
   name: string;
   imageUrl?: string;
   variantCount: number;
+  productDisplayMode?: 'SHOW_ONLY_PRODUCT_GROUP' | 'SHOW_ONLY_PRIMARY_PRODUCTS' | 'SHOW_ALL_VARIANTS';
+  primaryAttributeIds?: string[];
+  defaultSelection?: Array<{ attributeId: string; valueId: string }>;
+  defaultMeasure?: { quantity: number; unitId: string; convertedQuantity: number } | null;
+  defaultVariantId?: string | null;
+  optionAxes?: Array<{ key: string; label?: string; values: string[] }>;
+  productAttributes?: Array<{ key: string; label?: string; values: string[] }>;
   groupType?: 'MEASURED' | 'ATTRIBUTE' | 'HYBRID';
   baseUnitId?: string;
   allowedUnits?: Array<{
@@ -180,6 +190,8 @@ export interface ProductsTabVariantRow {
   groupName: string;
   groupImageUrl?: string;
   name?: string;
+  sku?: string;
+  barcode?: string;
   quantity: number;
   unitId: string;
   unitSymbol?: string;
@@ -190,6 +202,7 @@ export interface ProductsTabVariantRow {
     actualPrice?: number;
   };
   status: 'ACTIVE' | 'INACTIVE';
+  optionSelections?: Array<{ key: string; label?: string; value: string }>;
   images?: Array<{
     url: string;
     mediaType?: 'IMAGE' | 'VIDEO';
@@ -246,6 +259,8 @@ export interface StorefrontSearchProduct {
   categoryId?: string;
   categoryName: string;
   unitSymbol?: string;
+  sku?: string;
+  barcode?: string;
 }
 
 export interface StorefrontSearchResults {
@@ -293,6 +308,8 @@ export interface Variant {
   _id: string;
   groupId: string;
   name: string;
+  sku?: string;
+  barcode?: string;
   status: 'ACTIVE' | 'INACTIVE';
   convertedQuantity?: number;
   price?: {
@@ -413,6 +430,7 @@ export interface Order {
   } | null;
   notes?: string;
   createdAt: string;
+  cashierName?: string;
 }
 
 export interface OrderItem {

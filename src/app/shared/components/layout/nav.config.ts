@@ -5,7 +5,7 @@ export interface NavItem {
   route: string;
   icon: string;
   translationKey: string;
-  section: 'Master Setup' | 'Marketplace' | 'Product Setup' | 'Order Management' | 'Customers' | 'Delivery Partners' | 'Reports' | 'Account Management' | 'Admin App' | 'Web App' | 'Settings' | 'Notifications';
+  section: 'Master Setup' | 'Marketplace' | 'Product Setup' | 'Order Management' | 'Customers' | 'Vendor Management' | 'Delivery Partners' | 'Reports' | 'Account Management' | 'Admin App' | 'Web App' | 'Settings' | 'Notifications';
   actor: UserActor;
   capability?: AppCapability;
   featureKeys?: string[];
@@ -32,6 +32,7 @@ export const NAV_ICONS = {
   createOrder: 'ri-add-circle-line',
   customers: 'ri-user-3-line',
   customerGroups: 'ri-team-line',
+  vendors: 'ri-store-2-line',
   riders: 'ri-bike-line',
   courierPartners: 'ri-truck-line',
   employeeCode: 'ri-settings-3-line',
@@ -43,6 +44,8 @@ export const NAV_ICONS = {
   deliveryManagement: 'ri-truck-line',
   returnPolicy: 'ri-arrow-go-back-line',
   pinSecurityPolicy: 'ri-lock-line',
+  barcodeConfigs: 'ri-barcode-line',
+  skuConfigs: 'ri-hashtag',
   notificationsSetting: 'ri-notification-3-line',
   notificationCenter: 'ri-notification-4-line',
   createNotification: 'ri-notification-badge-line',
@@ -90,6 +93,7 @@ export const NAV_ITEMS: NavItem[] = [
   { label: 'Orders', route: '/orders/list', icon: NAV_ICONS.orders, translationKey: 'app.navigation.orders', section: 'Order Management', actor: 'tenant', capability: 'orders', featureKeys: ['order.list'] },
   { label: 'Customers', route: '/customers/list', icon: NAV_ICONS.customers, translationKey: 'app.navigation.customers', section: 'Customers', actor: 'tenant', capability: 'customers', featureKeys: ['customer.list'] },
   { label: 'Customer Groups', route: '/customers/groups', icon: NAV_ICONS.customerGroups, translationKey: 'app.navigation.customerGroups', section: 'Customers', actor: 'tenant', capability: 'customer-groups', featureKeys: ['customerGroup.list'] },
+  { label: 'Vendors', route: '/vendors/list', icon: NAV_ICONS.vendors, translationKey: 'app.navigation.vendors', section: 'Vendor Management', actor: 'tenant', featureKeys: ['vendor.list', 'vendor.view', 'vendor.create', 'vendor.edit', 'vendor.delete'] },
   { label: 'Riders', route: '/delivery/riders', icon: NAV_ICONS.riders, translationKey: 'app.navigation.riders', section: 'Delivery Partners', actor: 'tenant', capability: 'delivery', featureKeys: ['rider.list'] },
   { label: 'Courier Partners', route: '/delivery/courier-partners', icon: NAV_ICONS.courierPartners, translationKey: 'app.navigation.courierPartners', section: 'Delivery Partners', actor: 'tenant', capability: 'delivery', featureKeys: ['courierPartner.list'] },
   { label: 'Employee Code', route: '/settings/employee-code', icon: NAV_ICONS.employeeCode, translationKey: 'app.navigation.employeeCode', section: 'Settings', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['employeeCode.view', 'employeeCode.config'] },
@@ -101,6 +105,8 @@ export const NAV_ITEMS: NavItem[] = [
   { label: 'Delivery Management', route: '/settings/delivery-management', icon: NAV_ICONS.deliveryManagement, translationKey: 'app.navigation.deliveryManagement', section: 'Settings', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['delivery.management'] },
   { label: 'Return & Exchange Policy', route: '/settings/return-policy', icon: NAV_ICONS.returnPolicy, translationKey: 'app.navigation.returnPolicy', section: 'Settings', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['returnPolicy.config'] },
   { label: 'PIN Security Policy', route: '/settings/pin-security', icon: NAV_ICONS.pinSecurityPolicy, translationKey: 'app.navigation.pinSecurityPolicy', section: 'Settings', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['security.config'] },
+  { label: 'Barcode Configs', route: '/settings/barcode-configs', icon: NAV_ICONS.barcodeConfigs, translationKey: 'app.navigation.barcodeConfigs', section: 'Settings', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['barcode.config'] },
+  { label: 'SKU Configs', route: '/settings/sku-configs', icon: NAV_ICONS.skuConfigs, translationKey: 'app.navigation.skuConfigs', section: 'Settings', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['sku.config'] },
   { label: 'Notification Center', route: '/settings/push-notifications', icon: NAV_ICONS.notificationCenter, translationKey: 'app.navigation.notificationCenter', section: 'Notifications', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['notification.broadcast'] },
   { label: 'Create Notification', route: '/settings/push-notifications/create', icon: NAV_ICONS.createNotification, translationKey: 'app.navigation.createNotification', section: 'Notifications', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['notification.create'] },
   { label: 'Notification Settings', route: '/settings/notification-settings', icon: NAV_ICONS.notificationsSetting, translationKey: 'app.navigation.notificationsSetting', section: 'Notifications', actor: 'tenant', capability: 'tenant-admin', featureKeys: ['notification.manage'] },

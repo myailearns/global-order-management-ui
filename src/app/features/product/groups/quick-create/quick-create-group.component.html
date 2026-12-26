@@ -99,6 +99,32 @@
             </small>
           }
         </div>
+
+        <div>
+          <gom-lib-select
+            label="Barcode Value Source"
+            hint="Use the tenant Barcode Configs setting or override it for this product."
+            [options]="[
+              { label: 'Use tenant setting', value: '' },
+              { label: 'VenBuz Generated', value: 'VENBUZ_GENERATED' },
+              { label: 'Use SKU', value: 'SKU' },
+              { label: 'Enter Existing Barcode', value: 'MANUAL' }
+            ]"
+            [formControl]="quickCreateForm.controls.barcodeValueSourceOverride"
+          ></gom-lib-select>
+        </div>
+
+        @if (showAttributes()) {
+          <div>
+            <gom-lib-select
+              label="Product Display Mode *"
+              placeholder="Select display mode"
+              [options]="productDisplayModeOptions"
+              [formControl]="quickCreateForm.controls.productDisplayMode"
+              [error]="quickCreateForm.controls.productDisplayMode.touched && quickCreateForm.controls.productDisplayMode.invalid ? 'Display mode is required' : ''"
+            ></gom-lib-select>
+          </div>
+        }
       </div>
     </section>
 
@@ -119,7 +145,79 @@
               [multiple]="true"
               [error]="quickCreateForm.controls.attributeIds.touched && quickCreateForm.controls.attributeIds.invalid ? 'At least one attribute is required' : ''"
             ></gom-lib-select>
+            @if (editingGroupHasVariants() && quickCreateForm.controls.attributeIds.disabled) {
+              <small class="field-help-text text-muted" style="display: block; margin-top: 0.25rem;">
+                <i class="ri-lock-line"></i> Attributes cannot be changed once variants exist
+              </small>
+            }
           </div>
+
+          @if (showPrimaryAttributeSelection()) {
+            <div>
+              <gom-lib-select
+                label="Primary Attributes *"
+                placeholder="Select primary attributes"
+                [options]="selectedAttributeKeyOptions()"
+                [formControl]="quickCreateForm.controls.primaryAttributeIds"
+                [searchable]="true"
+                [multiple]="true"
+              ></gom-lib-select>
+            </div>
+          }
+
+          @if (showDefaultSelection()) {
+            <div>
+              <gom-lib-select
+                label="Default Attribute"
+                placeholder="Select default attribute"
+                [options]="selectedAttributeKeyOptions()"
+                [formControl]="quickCreateForm.controls.defaultAttributeId"
+                [searchable]="true"
+              ></gom-lib-select>
+            </div>
+
+            <div>
+              <gom-lib-select
+                label="Default Attribute Value"
+                placeholder="Select default attribute value"
+                [options]="defaultAttributeValueOptions()"
+                [formControl]="quickCreateForm.controls.defaultAttributeValueId"
+                [searchable]="true"
+              ></gom-lib-select>
+            </div>
+
+            @if (showDefaultWeight()) {
+              @if (hasExistingVariantMeasures()) {
+                <div>
+                  <gom-lib-select
+                    label="Default Weight"
+                    placeholder="Select default weight"
+                    [options]="defaultWeightPickOptions()"
+                    [formControl]="defaultWeightPick"
+                    [searchable]="true"
+                  ></gom-lib-select>
+                </div>
+              } @else {
+                <div>
+                  <gom-lib-input
+                    label="Default Weight"
+                    type="number"
+                    placeholder="e.g. 1"
+                    [formControl]="quickCreateForm.controls.defaultWeightQuantity"
+                  ></gom-lib-input>
+                </div>
+
+                <div>
+                  <gom-lib-select
+                    label="Default Weight Unit"
+                    placeholder="Base unit"
+                    [options]="defaultWeightUnitOptions()"
+                    [formControl]="quickCreateForm.controls.defaultWeightUnitId"
+                  ></gom-lib-select>
+                </div>
+              }
+            }
+          }
         }
 
         <div>
@@ -195,18 +293,63 @@
             @for (attr of selectedAttributes(); track attr.id) {
               <div class="attribute-group">
                 <div class="attribute-group__header">
-                  <h5>{{ attr.name }}</h5>
+                  <h5>
+                    {{ attr.name }}
+                    <span class="attribute-group__badge" [class.attribute-group__badge--filter]="!attr.config.useInVariantCreation">
+                      {{ attr.config.useInVariantCreation ? 'Variant' : 'Product-level' }}
+                    </span>
+                  </h5>
                   <div class="attribute-group__actions">
+                    @if (attr.overridden) {
+                      <gom-lib-button type="button" variant="secondary" (buttonClick)="resetAttributeOverrides(attr.key)">
+                        Reset to default
+                      </gom-lib-button>
+                    }
                     <gom-lib-button
                       type="button"
                       variant="secondary"
-                      [disabled]="areAllAttributeValuesSelected(attr.id)"
+                      [disabled]="areAllAttributeValuesSelected(attr.id) || isVariantAttributeSelectionLocked(attr.id)"
                       (buttonClick)="selectAllAttributeValues(attr.id)"
                     >
                       Select All
                     </gom-lib-button>
                   </div>
                 </div>
+
+                <div class="attribute-group__config">
+                  <div
+                    class="attribute-group__config-item"
+                    title="Sellable attributes create variants and appear on product details. Non-sellable attributes are filter/search only."
+                  >
+                    <span>Sellable Attribute</span>
+                    <gom-lib-switch
+                      [checked]="attr.config.useInVariantCreation"
+                      [disabled]="isSellableToggleLocked(attr.id)"
+                      [ariaLabel]="'Sellable attribute for ' + attr.name"
+                      (checkedChange)="setSellableAttribute(attr.key, $event)"
+                    ></gom-lib-switch>
+                  </div>
+                  <small class="field-help-text text-muted">
+                    On: creates variants, shown on product details, available in filter/search. Off: no variants, hidden on product details, available in filter/search.
+                  </small>
+                  @if (editingGroupHasVariants()) {
+                    <small class="field-help-text text-muted">
+                      <i class="ri-lock-line"></i> Sellable usage cannot be changed once variants exist
+                    </small>
+                  }
+                </div>
+
+                @if (attr.config.useInVariantCreation && !attr.config.allowCustomerSelection) {
+                  <div class="attribute-group__default">
+                    <gom-lib-select
+                      [label]="'Default ' + attr.name + ' *'"
+                      placeholder="Select default value"
+                      [options]="nonSelectableDefaultOptions()[attr.key] || []"
+                      [formControl]="getNonSelectableDefaultControl(attr.key)"
+                    ></gom-lib-select>
+                    <small class="field-help-text text-muted">Customers cannot choose this attribute, so the storefront uses this value.</small>
+                  </div>
+                }
 
                 @if (attr.allowedValues.length > 0) {
                   <div class="attribute-checkboxes">

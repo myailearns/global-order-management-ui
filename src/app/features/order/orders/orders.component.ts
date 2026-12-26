@@ -49,6 +49,7 @@ interface OrderRow extends GomTableRow {
   total: string;
   rawTotal: number;
   createdAt: string;
+  cashier: string;
   mobileCreatedAt: string;
   rawCreatedAt: string;
   deliveryDelayedFilter: string;
@@ -423,7 +424,7 @@ export class OrdersComponent implements OnInit {
     }
   ];
 
-  readonly columns: GomTableColumn<OrderRow>[] = [
+  readonly columns = computed<GomTableColumn<OrderRow>[]>(() => [
     { key: 'orderNo', header: 'Order No', sortable: true, filterable: true, width: '12rem' },
     {
       key: 'customer',
@@ -443,6 +444,9 @@ export class OrdersComponent implements OnInit {
     },
     { key: 'source', header: 'Source', sortable: true, filterable: true, width: '10rem' },
     { key: 'orderType', header: 'Order Type', sortable: true, width: '12rem' },
+    ...(this.authSession.hasEntitlement('order.create')
+      ? [{ key: 'cashier', header: 'Cashier', sortable: true, filterable: true, width: '12rem' } as GomTableColumn<OrderRow>]
+      : []),
     {
       key: 'status',
       header: 'Status',
@@ -504,6 +508,17 @@ export class OrdersComponent implements OnInit {
             String(row['deliveryType'] || ''),
             String(row['orderType'] || '')
           ),
+        },
+        {
+          label: 'Cancel',
+          icon: 'ri-close-circle-line',
+          actionKey: 'cancel',
+          variant: 'danger',
+          disabled: (row) => (
+            String(row['source'] || '').toUpperCase() !== 'CUSTOMER_WEB'
+            || !this.canCancelStatus(String(row['rawStatus'] || ''))
+          ),
+          disabledTooltip: 'Cancellation is available for eligible customer-web orders with update permission.',
         },
         {
           label: 'More Actions',
@@ -630,7 +645,7 @@ export class OrdersComponent implements OnInit {
         },
       ],
     },
-  ];
+  ]);
 
   readonly orderMobileSortKeys: Array<keyof OrderRow & string> = [
     'orderNo',
@@ -655,6 +670,7 @@ export class OrdersComponent implements OnInit {
       mobileSource: this.getMobileOrderSourceLabel(item.orderSource),
       deliveryType: item.deliveryType,
       orderType: item.orderType || 'WALK_IN_INSTANT',
+      cashier: item.cashierName || '-',
       status: this.getStatusDisplayLabel(item.status, item.deliveryType),
       rawStatus: item.status,
       paymentStatus: item.paymentStatus,

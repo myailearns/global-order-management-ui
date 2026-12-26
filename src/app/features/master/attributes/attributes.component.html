@@ -46,6 +46,22 @@
   <form [formGroup]="form" (ngSubmit)="submit()" class="master-form">
     <gom-lib-input [label]="text.nameLabel | translate" [formControl]="form.controls.name" [placeholder]="text.nameLabel | translate" [error]="form.controls.name.touched && form.controls.name.invalid ? (text.validationName | translate) : ''"></gom-lib-input>
     <gom-lib-textarea [label]="text.allowedValuesLabel | translate" [formControl]="form.controls.allowedValues" [placeholder]="text.allowedValuesLabel | translate"></gom-lib-textarea>
+    <section class="attribute-behavior">
+      <h4 class="attribute-behavior__title">{{ text.behaviorSectionTitle | translate }}</h4>
+      <p class="attribute-behavior__hint">{{ text.behaviorSectionHint | translate }}</p>
+      <div class="attribute-behavior__row">
+        <div>
+          <strong>Sellable Attribute</strong>
+          <p>On: creates variants, shown on product details, available in filter/search. Off: no variants, hidden on product details, available in filter/search.</p>
+        </div>
+        <gom-lib-switch
+          [checked]="isSellable()"
+          ariaLabel="Sellable Attribute"
+          (checkedChange)="setSellable($event)"
+        ></gom-lib-switch>
+      </div>
+    </section>
+    <gom-lib-select [label]="text.valueModeLabel | translate" [options]="valueModeOptions" [formControl]="form.controls.valueMode"></gom-lib-select>
     <gom-lib-select [label]="text.statusLabel | translate" [options]="statusOptions" [formControl]="form.controls.status"></gom-lib-select>
  <footer class="gom-modal__action-layout tax-form__actions" gom-modal-actions>
     <div class="gom-modal__action-layout-start"></div>

@@ -17,6 +17,10 @@
   border: 0;
 }
 
+.pos-page:has(.gom-modal__overlay) {
+  overflow: visible;
+}
+
 .pos-page-header {
   flex: 0 0 auto;
   padding: 12px 14px;
@@ -600,6 +604,20 @@
   cursor: pointer;
 }
 
+.pos-stock-out {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 90px;
+  padding: 0.35rem 0.75rem;
+  border-radius: 0.5rem;
+  background: #fee2e2;
+  color: #b91c1c;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .pos-product__stepper {
   display: inline-flex;
   border-radius: 0.5rem;
@@ -792,6 +810,21 @@
   gap: 16px;
   color: theme.get-text(primary);
   font-weight: theme.get-font-weight(semibold);
+}
+
+.pos-filter__section {
+  padding: 12px 0;
+  border-bottom: theme.get-border-size(thin) solid theme.get-border(light);
+}
+
+.pos-filter__section h4 {
+  margin: 0 0 12px;
+}
+
+.pos-filter__values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
 }
 
 .pos-detail__stepper {
@@ -1101,15 +1134,15 @@
 }
 
 .pos-order-type {
-  margin: 0 10px 10px;
-  padding: 12px;
-  max-height: min(560px, 68vh);
+  margin: 0;
+  padding: 0;
+  max-height: none;
   overflow-y: auto;
   display: grid;
   gap: 10px;
-  border: theme.get-border-size(thin) solid theme.get-border(primary);
-  border-radius: 12px;
-  background: theme.get-background(standard);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .pos-order-type__eyebrow {
@@ -1269,16 +1302,16 @@
 }
 
 .pos-customer-flow {
-  margin: 0 10px 10px;
-  padding: 12px;
-  max-height: min(430px, 58vh);
+  margin: 0;
+  padding: 0;
+  max-height: none;
   overflow-y: auto;
   display: grid;
   gap: 10px;
-  border: theme.get-border-size(thin) solid theme.get-border(primary);
-  border-radius: 12px;
-  background: theme.get-background(standard);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .pos-customer-flow__heading {

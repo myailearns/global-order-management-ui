@@ -1,9 +1,9 @@
 import { CommonModule } from '@angular/common';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { Component, DestroyRef, ElementRef, HostListener, ViewChild, computed, effect, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, HostListener, ViewChild, computed, effect, inject, OnDestroy, OnInit, signal, untracked } from '@angular/core';
 import { FormControl, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
-import { EMPTY, Observable, Subscription, catchError, debounceTime, distinctUntilChanged, expand, firstValueFrom, forkJoin, map, of, reduce, switchMap, throttleTime } from 'rxjs';
+import { EMPTY, Observable, Subscription, catchError, debounceTime, distinctUntilChanged, expand, firstValueFrom, forkJoin, from, map, of, reduce, switchMap, throttleTime, throwError, timeout } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import jsPDF from 'jspdf';
 
@@ -11,6 +11,7 @@ import {
   FormControlsModule,
   GomAlertToastService,
   GomButtonComponent,
+  GomCheckboxComponent,
   GomChipComponent,
   GomConfirmationModalComponent,
   GomInputComponent,
@@ -30,17 +31,20 @@ import { HeaderSearchService } from '../../../shared/components/layout/header-se
 import { CustomerDetail, CustomerEngagementService } from '../../customer/customer-engagement.service';
 import { OfferService } from '../../saas-tenant-admin/services/offer.service';
 import { Offer } from '../../saas-tenant-admin/models';
+import { PacksService } from '../../product/packs/packs.service';
 
 import { CategoriesService, Category } from '../../master/categories';
 import {
   CreateDraftPayload,
   Group,
   Order,
+  OrderItem,
   OrdersService,
   PickupConfig,
   ProductsTabCategoryDetail,
   ProductsTabContext,
   ServiceablePincodeEntry,
+  TenantConfigPayload,
   TenantDeliveryPincodeConfig,
   Variant,
 } from '../orders/orders.service';
@@ -49,7 +53,25 @@ import {
   CreateOrderCatalogCacheRecord,
   CreateOrderCatalogCacheService,
   CreateOrderCatalogScope,
+  OfflineImageOptions,
+  OfflineStockEntry,
 } from './create-order-catalog-cache.service';
+import { OfflineModeService } from '../offline/offline-mode.service';
+import {
+  OFFLINE_ID_PREFIX,
+  OFFLINE_WALK_IN_CUSTOMER_ID,
+  OfflineCustomerPayload,
+  OfflineOrderPayload,
+  OfflinePaymentMode,
+  OfflineQueueService,
+} from '../offline/offline-queue.service';
+import { OfflineSyncService } from '../offline/offline-sync.service';
+import { OfflineCatalogManagerService, StockTarget, isVariantTrackedGroupType } from '../offline/offline-catalog-manager.service';
+import { matchesGlobalProductScope, matchesProductFilters, resolveProductDisplayVariants } from './product-display.resolver';
+
+const CATALOG_SYNC_PAGE_SIZE = 1000;
+const CATALOG_SYNC_MAX_PAGES = 50;
+const CATALOG_SYNC_MAX_HOLDS = 100;
 
 type PosFieldType = 'RADIO_GROUP' | 'BUTTON_GROUP' | 'CHECKBOX' | 'TEXT' | 'NUMBER' | 'DROPDOWN' | 'DATE' | 'TIME' | 'TEXTAREA';
 type PosComponentId = 'CATEGORY_TOOLS' | 'PRODUCT_GRID' | 'CLEAR_ORDER' | 'CUSTOMER' | 'ORDER_TYPE' | 'CART_ITEMS' | 'ORDER_SUMMARY' | 'PLACE_ORDER';
@@ -100,6 +122,7 @@ interface PosLayout {
 
 interface PosProductVariant extends Variant {
   id?: string;
+  optionSelections?: Array<{ key: string; label?: string; value: string }>;
   displayName?: string;
   groupName?: string;
   categoryId?: string;
@@ -117,6 +140,13 @@ interface PosProductVariant extends Variant {
 
 interface PosProductGroup extends Group {
   id?: string;
+  productDisplayMode?: 'SHOW_ONLY_PRODUCT_GROUP' | 'SHOW_ONLY_PRIMARY_PRODUCTS' | 'SHOW_ALL_VARIANTS';
+  primaryAttributeIds?: string[];
+  defaultSelection?: Array<{ attributeId: string; valueId: string }>;
+  defaultMeasure?: { quantity: number; unitId: string; convertedQuantity: number } | null;
+  defaultVariantId?: string | null;
+  optionAxes?: Array<{ key: string; label?: string; values: string[] }>;
+  productAttributes?: Array<{ key: string; label?: string; values: string[] }>;
   categoryId?: string;
   imageUrl?: string;
   description?: string;
@@ -363,6 +393,7 @@ const POS_LAYOUT: PosLayout = {
     ReactiveFormsModule,
     FormControlsModule,
     GomButtonComponent,
+    GomCheckboxComponent,
     GomChipComponent,
     GomConfirmationModalComponent,
     GomInputComponent,
@@ -394,10 +425,15 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   private readonly destroyRef = inject(DestroyRef);
   private readonly headerSearch = inject(HeaderSearchService);
   private readonly catalogCache = inject(CreateOrderCatalogCacheService);
+  private readonly offlineCatalogManager = inject(OfflineCatalogManagerService);
   private readonly authSession = inject(AuthSessionService);
   private readonly paymentOptionsService = inject(PaymentOptionsService);
   private readonly billingTemplateService = inject(BillingTemplateService);
   private readonly businessDetailsService = inject(BusinessDetailsService);
+  private readonly packsService = inject(PacksService);
+  private readonly offlineMode = inject(OfflineModeService);
+  private readonly offlineQueue = inject(OfflineQueueService);
+  private readonly offlineSync = inject(OfflineSyncService);
 
   readonly layout = signal<PosLayout>(POS_LAYOUT);
   readonly categories = signal<Category[]>([]);
@@ -413,6 +449,20 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   readonly productsTotal = signal(0);
   readonly productsHasMore = signal(false);
   readonly productSearch = signal('');
+  readonly productFilters = signal<Record<string, string[]>>({});
+  readonly draftProductFilters = signal<Record<string, string[]>>({});
+  readonly productFilterOpen = signal(false);
+  readonly globalFilterOpen = signal(false);
+  readonly globalFilterLoading = signal(false);
+  readonly globalFilterError = signal<string | null>(null);
+  readonly globalFilterActive = signal(false);
+  readonly globalCatalogDetails = signal<ProductsTabCategoryDetail[]>([]);
+  readonly globalCategoryIds = signal<string[]>([]);
+  readonly globalProductIds = signal<string[]>([]);
+  readonly globalAttributeFilters = signal<Record<string, string[]>>({});
+  readonly draftGlobalCategoryIds = signal<string[]>([]);
+  readonly draftGlobalProductIds = signal<string[]>([]);
+  readonly draftGlobalAttributeFilters = signal<Record<string, string[]>>({});
   readonly cartItems = signal<PosCartItem[]>([]);
   readonly clearOrderConfirmOpen = signal(false);
   readonly customerEditorOpen = signal(false);
@@ -676,6 +726,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   readonly canConfigureOrderType = computed(() => this.authSession.hasFeature('delivery.management'));
   readonly productDetailOpen = signal(false);
   readonly offlineStorageEnabled = signal(false);
+  readonly offlineImageUrls = signal<ReadonlyMap<string, string>>(new Map());
   readonly catalogRefreshing = signal(false);
   readonly catalogLastUpdated = signal<string | null>(null);
   readonly detailGroup = signal<PosProductGroup | null>(null);
@@ -836,9 +887,55 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
 
     return null;
   });
-  readonly visibleProducts = computed(() => {
-    return this.products();
+  readonly globalCatalogProducts = computed(() => this.globalCatalogDetails().flatMap((detail) => this.mapStorefrontCategoryProducts(detail)));
+  readonly globalProductOptions = computed(() => {
+    const categories = this.draftGlobalCategoryIds();
+    return this.globalCatalogProducts().filter((group) => !categories.length || categories.includes(group.categoryId || ''));
   });
+  readonly globalFilterAxes = computed(() => {
+    const selectedProducts = this.draftGlobalProductIds();
+    const axes = new Map<string, { key: string; label: string; values: Set<string> }>();
+    for (const group of this.globalProductOptions()) {
+      if (selectedProducts.length && !selectedProducts.includes(group._id)) continue;
+      for (const axis of [...(group.optionAxes || []), ...(group.productAttributes || [])]) {
+        if (!axis.key) continue;
+        const current = axes.get(axis.key) || { key: axis.key, label: axis.label || axis.key, values: new Set<string>() };
+        for (const value of axis.values || []) if (value) current.values.add(value);
+        axes.set(axis.key, current);
+      }
+    }
+    return [...axes.values()].map((axis) => ({ ...axis, values: [...axis.values].sort((left, right) => left.localeCompare(right, undefined, { numeric: true })) }));
+  });
+  readonly visibleProducts = computed(() => {
+    if (!this.globalFilterActive()) return this.products();
+    const categories = this.globalCategoryIds();
+    const products = this.globalProductIds();
+    const scoped = this.globalCatalogProducts().filter((group) => matchesGlobalProductScope(group, categories, products));
+    return this.filterProductsByTerm(scoped, this.productSearch());
+  });
+  readonly productFilterAxes = computed(() => {
+    const axes = new Map<string, { key: string; label: string; values: Set<string> }>();
+    for (const group of this.visibleProducts()) {
+      if (this.selectedGroupId() !== 'ALL' && this.selectedGroupId() !== group._id) continue;
+      for (const attribute of [...(group.optionAxes || []), ...(group.productAttributes || [])]) {
+        const key = String(attribute.key || '').trim();
+        if (!key) continue;
+        const axis = axes.get(key) || { key, label: attribute.label || key, values: new Set<string>() };
+        for (const value of attribute.values || []) if (value) axis.values.add(value);
+        axes.set(key, axis);
+      }
+      for (const variant of group.variants || []) {
+        for (const selection of variant.optionSelections || []) {
+          if (!selection.key || !selection.value) continue;
+          const axis = axes.get(selection.key) || { key: selection.key, label: selection.label || selection.key, values: new Set<string>() };
+          axis.values.add(selection.value);
+          axes.set(selection.key, axis);
+        }
+      }
+    }
+    return [...axes.values()].map((axis) => ({ ...axis, values: [...axis.values].sort((left, right) => left.localeCompare(right, undefined, { numeric: true })) }));
+  });
+  readonly activeProductFilterCount = computed(() => Object.values(this.productFilters()).reduce((count, values) => count + values.length, 0));
   readonly groupChips = computed(() => {
     return this.visibleProducts()
       .filter((group) => !!group._id)
@@ -858,10 +955,11 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       }
 
       const variants = Array.isArray(group.variants) ? group.variants : [];
-      const sortedVariants = [...variants].sort((left, right) =>
+      const sortedVariants = variants.filter((variant) => matchesProductFilters(variant, group, this.productFilters())
+        && (!this.globalFilterActive() || matchesProductFilters(variant, group, this.globalAttributeFilters()))).sort((left, right) =>
         Number(left.convertedQuantity || 0) - Number(right.convertedQuantity || 0));
 
-      for (const variant of sortedVariants) {
+      for (const variant of resolveProductDisplayVariants(sortedVariants, group, (item) => !this.isVariantOutOfStock(item))) {
         cards.push({ group, variant });
       }
     }
@@ -869,6 +967,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     return cards;
   });
   readonly productsPanelTitle = computed(() => {
+    if (this.globalFilterActive()) return 'Filtered products';
     if (this.productSearch().trim()) {
       return 'Search Results';
     }
@@ -1145,16 +1244,77 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   });
 
   readonly fieldValues = signal<Record<string, unknown>>({});
+  readonly stockLevels = signal<Record<string, OfflineStockEntry>>({});
+  private stockRequestSequence = 0;
+  private readonly stockUsageByPool = computed(() => {
+    const levels = this.stockLevels();
+    return this.cartItems().reduce<Record<string, number>>((usage, item) => {
+      const entry = levels[item.variantId];
+      if (!entry) {
+        return usage;
+      }
+
+      const poolKey = this.toStockPoolKey(item.variantId, entry);
+      const perUnit = item.customMeasured && item.measuredBaseQuantity ? item.measuredBaseQuantity : entry.convertedQtyInBase;
+      usage[poolKey] = (usage[poolKey] || 0) + perUnit * item.quantity;
+      return usage;
+    }, {});
+  });
   private categoryResizeOriginLeft = 0;
   private headerSearchActive = false;
   private storeSlug = '';
   private tenantId = '';
   private cachedCategoryDetails: Record<string, ProductsTabCategoryDetail> = {};
+  private createOrderConfigSnapshot: TenantConfigPayload['createOrderConfig'];
   private customPriceRequestSequence = 0;
   private orderTypeShortcutArmedUntil = 0;
   private offerRefreshTimeout: ReturnType<typeof setTimeout> | null = null;
   private offerRefreshRequestSequence = 0;
   private readonly activeCatalogRefreshHandler = () => this.refreshStoredCatalog();
+  private lastOfflineModeState: boolean | null = null;
+
+  private readonly reloadWhenOfflineModeChanges = effect(() => {
+    const offline = this.offlineMode.isOffline();
+    untracked(() => {
+      if (this.lastOfflineModeState === null || this.lastOfflineModeState === offline) {
+        this.lastOfflineModeState = offline;
+        return;
+      }
+
+      this.lastOfflineModeState = offline;
+      if (!this.storeSlug) {
+        return;
+      }
+
+      this.loadCategories();
+      if (this.holdingOrdersModalOpen()) {
+        this.loadHoldingOrders();
+      }
+    });
+  });
+
+  private readonly reloadHoldsAfterSync = effect(() => {
+    this.offlineSync.completedCount();
+    untracked(() => {
+      if (!this.offlineMode.isOffline() && this.holdingOrdersModalOpen()) {
+        this.loadHoldingOrders();
+      }
+      void this.refreshStockLevels();
+    });
+  });
+
+  private readonly refreshStockWhenProductsChange = effect(() => {
+    this.visibleProducts();
+    this.offlineMode.isOffline();
+    untracked(() => void this.refreshStockLevels());
+  });
+
+  private readonly publishCartToCatalogCache = effect(() => {
+    this.catalogCache.activeCart.set({
+      variantIds: this.cartItems().map((item) => item.variantId),
+      customerId: String(this.customer().id || ''),
+    });
+  });
 
   private readonly closeClearOrderConfirmWhenEmpty = effect(() => {
     if (this.cartEmpty()) {
@@ -1261,6 +1421,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     this.syncViewportState();
     this.syncHeaderSearchState();
     this.catalogCache.registerActiveCatalog(this.activeCatalogRefreshHandler);
+    this.headerSearch.filterRequests$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.openGlobalFilters());
 
     this.searchControl.valueChanges
       .pipe(
@@ -1270,11 +1431,12 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((value) => {
-        const nextSearch = String(value || '').trim();
+        const rawSearch = String(value || '');
+        const nextSearch = rawSearch.trim();
         this.keyboardSelectedProductIndex.set(-1);
-        this.headerSearch.setValue(nextSearch);
+        this.headerSearch.setValue(rawSearch);
         this.productSearch.set(nextSearch);
-        this.loadProducts(this.selectedCategoryId(), true);
+        if (!this.globalFilterActive()) this.loadProducts(this.selectedCategoryId(), true);
       });
 
     this.customerSearchControl.valueChanges
@@ -1297,10 +1459,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
           this.customerSearchLoading.set(true);
           return this.customerService.searchCustomers(phone).pipe(
             map((response) => response.data || []),
-            catchError((error: unknown) => {
-              this.customerSearchError.set(this.getErrorMessage(error, 'Unable to search customers'));
-              return of<CustomerDetail[]>([]);
-            }),
+            catchError((error: unknown) => from(this.searchCachedCustomers(phone, error))),
           );
         }),
         takeUntilDestroyed(this.destroyRef),
@@ -1359,35 +1518,90 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.paymentOptions.set(this.normalizePaymentOptions(response.data)),
-        error: () => this.paymentOptions.set(null),
+        error: () => {
+          void this.getOfflineRecord().then((record) => {
+            this.paymentOptions.set(this.normalizePaymentOptions(record?.paymentOptions));
+          });
+        },
       });
 
     this.ordersService.getTenantConfig()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response) => {
-          const config = response.data;
-          const storefront = config?.storefrontConfig as { storeDisplayName?: string } | undefined;
-          this.storeDisplayName.set(String(storefront?.storeDisplayName || config?.tenantId || 'Store').trim());
-          this.tenantId = String(config?.tenantId || '').trim();
-          this.storeSlug = String(
-            config?.storefrontConfig?.storeSlug
-            || config?.storefrontShare?.storeSlug
-            || config?.tenantId
-            || '',
-          ).trim().toLowerCase();
-          this.offlineStorageEnabled.set(config?.createOrderConfig?.enableOfflineStorage === true);
-          this.applyCreateOrderOptions(config?.createOrderConfig);
-          this.applyDeliveryPincodeConfig(config?.deliveryPincodeConfig, config?.storefrontConfig);
-          this.applyPickupLocations(config?.storefrontConfig);
-          this.scheduleOfferInsightsRefresh();
-          this.catalogCache.activeEnabled.set(this.offlineStorageEnabled());
-          this.loadCategories();
-        },
-        error: () => {
-          this.loadCategories();
-        },
+        next: (response) => this.applyTenantConfig(response.data),
+        error: () => void this.restoreOfflineTenantConfig(),
       });
+  }
+
+  private applyTenantConfig(config: TenantConfigPayload | null | undefined): void {
+    const storefront = config?.storefrontConfig as { storeDisplayName?: string } | undefined;
+    this.storeDisplayName.set(String(storefront?.storeDisplayName || config?.tenantId || 'Store').trim());
+    this.tenantId = String(config?.tenantId || '').trim();
+    this.storeSlug = String(
+      config?.storefrontConfig?.storeSlug
+      || config?.tenantId
+      || '',
+    ).trim().toLowerCase();
+    this.offlineStorageEnabled.set(config?.createOrderConfig?.enableOfflineStorage === true);
+    if (!this.offlineStorageEnabled() && this.offlineMode.isOffline()) {
+      this.offlineMode.goOnline();
+    }
+    this.createOrderConfigSnapshot = config?.createOrderConfig;
+    this.applyCreateOrderOptions(config?.createOrderConfig);
+    this.applyDeliveryPincodeConfig(config?.deliveryPincodeConfig, config?.storefrontConfig);
+    this.applyPickupLocations(config?.storefrontConfig);
+    this.scheduleOfferInsightsRefresh();
+    this.catalogCache.activeEnabled.set(this.offlineStorageEnabled());
+    this.catalogCache.activeScope.set(this.getCatalogScope());
+    if (this.offlineStorageEnabled()) {
+      void this.restoreStoredCatalogStatus();
+    }
+    this.loadCategories();
+  }
+
+  private async restoreStoredCatalogStatus(): Promise<void> {
+    const record = await this.getOfflineRecord();
+    if (!record) {
+      return;
+    }
+
+    this.catalogLastUpdated.set(record.lastUpdated || null);
+    this.catalogCache.activeLastUpdated.set(record.lastUpdated || null);
+    await this.loadOfflineImages();
+  }
+
+  private async restoreOfflineTenantConfig(): Promise<void> {
+    const record = await this.getOfflineRecord();
+    if (record?.tenantConfig) {
+      this.applyTenantConfig(record.tenantConfig);
+      return;
+    }
+
+    this.loadCategories();
+  }
+
+  private async getOfflineRecord(): Promise<CreateOrderCatalogCacheRecord | null> {
+    try {
+      const scope = this.getCatalogScope();
+      if (scope) {
+        return await this.catalogCache.get(scope);
+      }
+
+      const sessionTenantId = String(this.authSession.session()?.tenantId || '').trim();
+      return sessionTenantId ? await this.catalogCache.getLatestForTenant(sessionTenantId) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async searchCachedCustomers(phone: string, error: unknown): Promise<CustomerDetail[]> {
+    const record = await this.getOfflineRecord();
+    if (!record?.customers) {
+      this.customerSearchError.set(this.getErrorMessage(error, 'Unable to search customers'));
+      return [];
+    }
+
+    return record.customers.filter((customer) => String(customer.phone || '').includes(phone)).slice(0, 50);
   }
 
   ngOnDestroy(): void {
@@ -1403,6 +1617,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     }
 
     this.catalogCache.unregisterActiveCatalog(this.activeCatalogRefreshHandler);
+    this.catalogCache.releaseImageUrls(this.offlineImageUrls());
     if (this.headerSearchActive) {
       this.headerSearch.deactivate('orders-create');
       this.headerSearchActive = false;
@@ -1414,11 +1629,13 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   }
 
   selectCategory(categoryId: string): void {
-    if (!categoryId || categoryId === this.selectedCategoryId()) {
+    if (!categoryId || (categoryId === this.selectedCategoryId() && !this.globalFilterActive())) {
       return;
     }
 
+    this.globalFilterActive.set(false);
     this.selectedGroupId.set('ALL');
+    this.productFilters.set({});
     this.selectedCategoryId.set(categoryId);
     this.loadProducts(categoryId, true);
   }
@@ -1426,7 +1643,119 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   selectGroup(groupId: string): void {
     const normalizedGroupId = String(groupId || 'ALL').trim() || 'ALL';
     this.selectedGroupId.set(normalizedGroupId);
+    this.productFilters.set({});
     this.keyboardSelectedProductIndex.set(-1);
+  }
+
+  openGlobalFilters(): void {
+    this.draftGlobalCategoryIds.set([...this.globalCategoryIds()]);
+    this.draftGlobalProductIds.set([...this.globalProductIds()]);
+    this.draftGlobalAttributeFilters.set(Object.fromEntries(Object.entries(this.globalAttributeFilters()).map(([key, values]) => [key, [...values]])));
+    this.globalFilterOpen.set(true);
+    this.globalFilterError.set(null);
+    const categoryIds = this.categories().map((category) => category._id).filter((id): id is string => !!id);
+    if (!categoryIds.length) {
+      this.globalCatalogDetails.set([]);
+      return;
+    }
+    if (this.offlineMode.isOffline()) {
+      const missing = categoryIds.filter((id) => !this.cachedCategoryDetails[id]);
+      if (missing.length) {
+        this.globalFilterError.set('Some categories are not available offline. Refresh the catalog before filtering all categories.');
+        return;
+      }
+      this.globalCatalogDetails.set(categoryIds.map((id) => this.cachedCategoryDetails[id]));
+      return;
+    }
+    if (!this.storeSlug) {
+      this.globalFilterError.set('Global filters require a configured storefront.');
+      return;
+    }
+    this.globalFilterLoading.set(true);
+    forkJoin(categoryIds.map((id) => this.ordersService.getStorefrontCategoryProducts(this.storeSlug, id)))
+      .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+        next: (details) => {
+          this.globalCatalogDetails.set(details);
+          this.globalFilterLoading.set(false);
+        },
+        error: () => {
+          this.globalFilterLoading.set(false);
+          this.globalFilterError.set('Unable to load all categories. Please try again.');
+        },
+      });
+  }
+
+  setGlobalCategory(id: string, checked: boolean): void {
+    const selected = new Set(this.draftGlobalCategoryIds());
+    if (checked) selected.add(id);
+    else selected.delete(id);
+    this.draftGlobalCategoryIds.set([...selected]);
+    const available = new Set(this.globalProductOptions().map((product) => product._id));
+    this.draftGlobalProductIds.update((ids) => ids.filter((productId) => available.has(productId)));
+    this.pruneGlobalAttributeFilters();
+  }
+
+  setGlobalProduct(id: string, checked: boolean): void {
+    const selected = new Set(this.draftGlobalProductIds());
+    if (checked) selected.add(id);
+    else selected.delete(id);
+    this.draftGlobalProductIds.set([...selected]);
+    this.pruneGlobalAttributeFilters();
+  }
+
+  private pruneGlobalAttributeFilters(): void {
+    const available = new Map(this.globalFilterAxes().map((axis) => [axis.key, new Set(axis.values)]));
+    this.draftGlobalAttributeFilters.update((filters) => Object.fromEntries(
+      Object.entries(filters).map(([key, values]) => [key, values.filter((value) => available.get(key)?.has(value))])
+        .filter(([, values]) => values.length > 0),
+    ));
+  }
+
+  setGlobalAttribute(key: string, value: string, checked: boolean): void {
+    const selected = new Set(this.draftGlobalAttributeFilters()[key] || []);
+    if (checked) selected.add(value);
+    else selected.delete(value);
+    this.draftGlobalAttributeFilters.update((filters) => ({ ...filters, [key]: [...selected] }));
+  }
+
+  clearGlobalFilters(): void {
+    this.draftGlobalCategoryIds.set([]);
+    this.draftGlobalProductIds.set([]);
+    this.draftGlobalAttributeFilters.set({});
+  }
+
+  applyGlobalFilters(): void {
+    if (this.globalFilterLoading() || this.globalFilterError()) return;
+    this.globalCategoryIds.set([...this.draftGlobalCategoryIds()]);
+    this.globalProductIds.set([...this.draftGlobalProductIds()]);
+    this.globalAttributeFilters.set({ ...this.draftGlobalAttributeFilters() });
+    const active = this.globalCategoryIds().length > 0 || this.globalProductIds().length > 0
+      || Object.values(this.globalAttributeFilters()).some((values) => values.length > 0);
+    this.globalFilterActive.set(active);
+    if (active) this.productsHasMore.set(false);
+    this.productFilters.set({});
+    this.selectedGroupId.set('ALL');
+    this.keyboardSelectedProductIndex.set(-1);
+    this.globalFilterOpen.set(false);
+    if (!active) this.loadProducts(this.selectedCategoryId(), true);
+  }
+
+  openProductFilters(): void {
+    this.draftProductFilters.set(Object.fromEntries(Object.entries(this.productFilters()).map(([key, values]) => [key, [...values]])));
+    this.productFilterOpen.set(true);
+  }
+
+  setProductFilter(key: string, value: string, checked: boolean): void {
+    const next = new Set(this.draftProductFilters()[key] || []);
+    if (checked) next.add(value);
+    else next.delete(value);
+    this.draftProductFilters.update((filters) => ({ ...filters, [key]: [...next] }));
+  }
+
+  applyProductFilters(): void {
+    this.productFilters.set(this.draftProductFilters());
+    this.keyboardSelectedProductIndex.set(-1);
+    this.productFilterOpen.set(false);
   }
 
   selectCartItem(variantId: string): void {
@@ -1530,7 +1859,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     this.productDetailOpen.set(true);
 
     const groupId = String(entry.group._id || entry.group.id || '').trim();
-    if (!this.offlineStorageEnabled() && this.storeSlug && groupId && !entry.group.allowedUnits?.length) {
+    if (!this.offlineMode.isOffline() && this.storeSlug && groupId && !entry.group.allowedUnits?.length) {
       this.ordersService.getStorefrontGroup(this.storeSlug, groupId)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
@@ -1675,7 +2004,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   }
 
   refreshCatalog(): void {
-    if (!this.offlineStorageEnabled() || !this.getCatalogScope() || this.catalogRefreshing()) {
+    if (!this.offlineStorageEnabled() || !this.getCatalogScope() || this.catalogRefreshing() || this.offlineMode.isOffline()) {
       return;
     }
 
@@ -1906,6 +2235,11 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       return;
     }
 
+    if (!this.hasStockFor(variantId)) {
+      this.toast.warning(`${String(variant.name || product.name || 'Product')} is out of stock.`);
+      return;
+    }
+
     this.selectedCartVariantId.set(variantId);
 
     const unitPrice = this.round2(Number(variant.effectivePrice?.sellingPrice ?? variant.price?.sellingPrice ?? 0));
@@ -1943,6 +2277,12 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
 
   increaseCartItem(variantId: string): void {
     if (!this.ensureOrderEditable('change quantity')) {
+      return;
+    }
+
+    const current = this.cartItems().find((item) => item.variantId === variantId);
+    if (current && !this.hasStockFor(variantId, this.getCartItemExtraBase(current))) {
+      this.toast.warning(`No more stock available for ${current.variantName}.`);
       return;
     }
 
@@ -2037,11 +2377,20 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     };
     this.customerCreating.set(true);
     this.customerCreateError.set(null);
+    if (this.offlineMode.isOffline()) {
+      void this.createAndSelectOfflineCustomer(payload);
+      return;
+    }
+
     this.customerService.createCustomer(payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
           this.customerCreating.set(false);
+          const catalogScope = this.getCatalogScope();
+          if (this.offlineStorageEnabled() && catalogScope) {
+            void this.catalogCache.upsertCustomer(catalogScope, response.data).catch(() => undefined);
+          }
           this.selectCustomer(response.data);
           this.toast.success('Customer created and selected.');
         },
@@ -2059,6 +2408,71 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
 
     this.customer.set({ name: 'Walk-in Customer', phone: '' });
     this.closeCustomerEditor();
+  }
+
+  private async createAndSelectOfflineCustomer(payload: { name: string; phone: string; email?: string }): Promise<void> {
+    try {
+      if (await this.findKnownCustomerByPhone(payload.phone)) {
+        this.customerCreateError.set('A customer with this phone number already exists.');
+        return;
+      }
+
+      this.selectCustomer(await this.createQueuedCustomer(payload));
+      this.toast.success('Customer saved offline and selected. It will sync when you go online.');
+    } catch (error: unknown) {
+      this.customerCreateError.set(this.getErrorMessage(error, 'Unable to save customer offline'));
+    } finally {
+      this.customerCreating.set(false);
+    }
+  }
+
+  private requireOfflineScope(): CreateOrderCatalogScope {
+    const scope = this.getCatalogScope();
+    if (!scope) {
+      throw new Error('Offline data is not available. Go online and download the catalog first.');
+    }
+
+    return scope;
+  }
+
+  private async findKnownCustomerByPhone(phone: string): Promise<CustomerDetail | null> {
+    const record = await this.getOfflineRecord();
+    return record?.customers?.find((customer) => customer.phone === phone) || null;
+  }
+
+  private async createQueuedCustomer(input: { name: string; phone: string; email?: string }): Promise<CustomerDetail> {
+    const scope = this.requireOfflineScope();
+    const tempId = this.offlineQueue.createId();
+    const payload: OfflineCustomerPayload = {
+      tempId,
+      name: input.name,
+      phone: input.phone,
+      ...(input.email ? { email: input.email } : {}),
+    };
+    await this.offlineQueue.enqueue(scope, { type: 'CUSTOMER', payload });
+
+    const customer: CustomerDetail = {
+      _id: tempId,
+      name: input.name,
+      phone: input.phone,
+      status: 'ACTIVE',
+      ...(input.email ? { email: input.email } : {}),
+    };
+    await this.catalogCache.upsertCustomer(scope, customer);
+    return customer;
+  }
+
+  private async resolveOfflineCustomerId(requireMemberForBilling: boolean): Promise<string> {
+    const current = this.customer();
+    const phone = String(current.phone || '').replace(/\D/g, '');
+    if (phone.length < 10) {
+      return requireMemberForBilling ? '' : OFFLINE_WALK_IN_CUSTOMER_ID;
+    }
+
+    const name = String(current.name || '').trim() || 'Walk-in Customer';
+    const customer = await this.findKnownCustomerByPhone(phone) || await this.createQueuedCustomer({ name, phone });
+    this.customer.set({ id: customer._id, name: customer.name, phone: customer.phone });
+    return customer._id;
   }
 
   disconnectCustomer(): void {
@@ -2538,6 +2952,11 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     this.holdingOrdersLoading.set(true);
 
     try {
+      if (this.offlineMode.isOffline()) {
+        await this.resumeOfflineHold(order);
+        return;
+      }
+
       const response = await firstValueFrom(this.ordersService.getOrderById(order._id));
       const draft = response.data;
       this.applyHeldDraftOrder(draft);
@@ -2556,6 +2975,12 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     try {
       const draftPayload = this.buildCreateDraftPayload(customerId);
       draftPayload.notes = this.buildHoldOrderNotes(reference, draftPayload.notes);
+      if (this.offlineMode.isOffline()) {
+        const orderNo = await this.queueOfflineHold(draftPayload);
+        this.toast.success(`${successPrefix} ${orderNo} (saved offline).`);
+        return true;
+      }
+
       const draftResponse = await firstValueFrom(this.ordersService.createDraft(draftPayload));
       const draftOrderNo = String(draftResponse.data.orderNo || draftResponse.data.draftId || '').trim();
       this.toast.success(draftOrderNo ? `${successPrefix} ${draftOrderNo}.` : `${successPrefix}`);
@@ -2588,6 +3013,11 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     }
 
     this.holdingOrdersDeleting.set(true);
+    if (this.offlineMode.isOffline()) {
+      void this.deleteOfflineHold(target);
+      return;
+    }
+
     this.ordersService.deleteOrder(target._id).subscribe({
       next: () => {
         this.toast.success('Holding order deleted.');
@@ -2605,6 +3035,11 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
   loadHoldingOrders(): void {
     const search = String(this.holdingOrdersSearchControl.value || '').trim();
     this.holdingOrdersLoading.set(true);
+
+    if (this.offlineMode.isOffline()) {
+      void this.loadOfflineHoldingOrders(search);
+      return;
+    }
 
     this.ordersService.listOrders({
       status: 'DRAFT',
@@ -2624,6 +3059,162 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
           this.toast.error(this.getErrorMessage(error, 'Failed to load holding orders.'));
         },
       });
+  }
+
+  private async loadOfflineHoldingOrders(search: string): Promise<void> {
+    try {
+      const [record, queued] = await Promise.all([this.getOfflineRecord(), this.offlineQueue.list()]);
+      const deletedIds = new Set<string>();
+      const queuedHolds: Order[] = [];
+      for (const item of queued) {
+        if (item.type === 'HOLD_DELETE') {
+          deletedIds.add(item.payload.orderId);
+        } else if (item.type === 'HOLD' && item.payload.heldOrder) {
+          queuedHolds.push(item.payload.heldOrder);
+        }
+      }
+
+      const term = search.toLowerCase();
+      const serverHolds = (record?.holdingOrders || []).filter((order) => !deletedIds.has(order._id));
+      this.holdingOrders.set([...queuedHolds.reverse(), ...serverHolds].filter((order) => !term || this.holdMatchesSearch(order, term)));
+    } catch (error: unknown) {
+      this.toast.error(this.getErrorMessage(error, 'Failed to load holding orders.'));
+    } finally {
+      this.holdingOrdersLoading.set(false);
+    }
+  }
+
+  private holdMatchesSearch(order: Order, term: string): boolean {
+    const customer = typeof order.customerId === 'object' ? order.customerId : null;
+    return [order.orderNo, customer?.name, customer?.phone, order.notes]
+      .some((value) => String(value || '').toLowerCase().includes(term));
+  }
+
+  private async queueOfflineHold(draft: CreateDraftPayload): Promise<string> {
+    const scope = this.requireOfflineScope();
+    const customer = this.customer();
+    const customerRef = { id: draft.customerId, name: String(customer.name || '').trim(), phone: String(customer.phone || '').trim() };
+    const holdId = this.offlineQueue.createId();
+    const existingHolds = (await this.offlineQueue.list()).filter((item) => item.type === 'HOLD').length;
+    const orderNo = `OFF-H-${this.formatLocalDateStamp(new Date())}-${String(existingHolds + 1).padStart(3, '0')}`;
+    const snapshot = this.buildOfflineSnapshot();
+
+    await this.offlineQueue.enqueue(scope, {
+      type: 'HOLD',
+      payload: {
+        draft,
+        customer: customerRef,
+        localOrderNo: orderNo,
+        snapshot,
+        heldOrder: this.buildOfflineHeldOrder(holdId, orderNo, draft, customerRef, snapshot),
+      },
+    }, holdId);
+    return orderNo;
+  }
+
+  private buildOfflineSnapshot(): OfflineOrderPayload['snapshot'] {
+    return {
+      subTotal: this.cartSubtotal(),
+      discount: this.cartDiscount(),
+      tax: this.cartTax(),
+      deliveryCharge: this.deliveryCharge(),
+      grandTotal: this.payableTotal(),
+    };
+  }
+
+  private buildOfflineHeldOrder(
+    id: string,
+    orderNo: string,
+    draft: CreateDraftPayload,
+    customer: { id: string; name: string; phone: string },
+    snapshot: OfflineOrderPayload['snapshot'],
+  ): Order {
+    const items: Array<OrderItem & { groupId: string; categoryId?: string }> = this.cartItems()
+      .filter((item) => item.variantId && item.quantity > 0)
+      .map((item) => ({
+        _id: `${id}:${item.variantId}`,
+        variantId: item.variantId,
+        groupId: item.groupId,
+        categoryId: item.categoryId,
+        variantNameSnapshot: item.variantName,
+        groupNameSnapshot: item.groupName,
+        categoryNameSnapshot: '',
+        unitSnapshot: item.unitLabel,
+        quantity: item.quantity,
+        convertedQtyInBase: 0,
+        priceSnapshot: { sellingPrice: item.unitPrice, anchorPrice: item.unitPrice, discount: 0, tax: 0 },
+        lineTotal: item.lineTotal,
+        status: 'ACTIVE',
+      }));
+
+    return {
+      _id: id,
+      orderNo,
+      orderSource: draft.orderSource,
+      deliveryType: draft.deliveryType,
+      orderType: draft.orderType,
+      status: 'DRAFT',
+      paymentStatus: 'PENDING',
+      customerId: { _id: customer.id, name: customer.name, phone: customer.phone },
+      deliveryDetails: draft.deliveryDetails
+        ? {
+          postalCode: draft.deliveryDetails.deliveryPostalCode,
+          deliveryContactName: draft.deliveryDetails.deliveryContactName,
+          deliveryContactPhone: draft.deliveryDetails.deliveryContactPhone,
+          preferredDeliveryTime: draft.deliveryDetails.preferredDeliveryTime,
+          locationText: draft.deliveryDetails.deliveryLocationText,
+        }
+        : null,
+      items,
+      pricingSnapshot: {
+        subTotal: snapshot.subTotal,
+        discount: snapshot.discount,
+        tax: snapshot.tax,
+        deliveryCharge: snapshot.deliveryCharge,
+        grandTotal: snapshot.grandTotal,
+      },
+      notes: draft.notes,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  private async detachOfflineHold(order: Order): Promise<void> {
+    if (order._id.startsWith(OFFLINE_ID_PREFIX)) {
+      await this.offlineQueue.remove(order._id);
+      return;
+    }
+
+    await this.offlineQueue.enqueue(this.requireOfflineScope(), {
+      type: 'HOLD_DELETE',
+      payload: { orderId: order._id, orderNo: order.orderNo },
+    });
+  }
+
+  private async resumeOfflineHold(order: Order): Promise<void> {
+    await this.detachOfflineHold(order);
+    this.applyHeldDraftOrder(order);
+    this.holdingOrders.update((orders) => orders.filter((item) => item._id !== order._id));
+    this.holdingOrdersModalOpen.set(false);
+    this.toast.success(`Resumed ${order.orderNo}.`);
+  }
+
+  private async deleteOfflineHold(order: Order): Promise<void> {
+    try {
+      await this.detachOfflineHold(order);
+      this.holdingOrders.update((orders) => orders.filter((item) => item._id !== order._id));
+      this.toast.success('Holding order deleted.');
+      this.holdingOrdersDeleting.set(false);
+      this.closeDeleteHoldingOrderConfirm();
+    } catch (error: unknown) {
+      this.holdingOrdersDeleting.set(false);
+      this.toast.error(this.getErrorMessage(error, 'Failed to delete holding order.'));
+    }
+  }
+
+  private formatLocalDateStamp(date: Date): string {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${date.getFullYear()}${month}${day}`;
   }
 
   placeOrder(): void {
@@ -2862,6 +3453,66 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     return [quantityLabel, groupName].filter(Boolean).join(' ');
   }
 
+  hasStockFor(variantId: string, requiredBase?: number): boolean {
+    const entry = this.stockLevels()[variantId];
+    if (!entry) {
+      return true;
+    }
+
+    const needed = requiredBase ?? (entry.convertedQtyInBase || 1);
+    const used = this.stockUsageByPool()[this.toStockPoolKey(variantId, entry)] || 0;
+    return entry.availableQtyInBase - used >= needed - 1e-9;
+  }
+
+  isVariantOutOfStock(variant: PosProductVariant): boolean {
+    const variantId = String(variant._id || variant.id || '').trim();
+    return !!variantId && !this.hasStockFor(variantId);
+  }
+
+  getCartItemExtraBase(item: PosCartItem): number | undefined {
+    return item.customMeasured && item.measuredBaseQuantity ? item.measuredBaseQuantity : undefined;
+  }
+
+  private toStockPoolKey(variantId: string, entry: OfflineStockEntry): string {
+    return entry.variantTracked ? `v:${variantId}` : `g:${entry.groupId}`;
+  }
+
+  private async refreshStockLevels(): Promise<void> {
+    const sequence = ++this.stockRequestSequence;
+    if (this.offlineMode.isOffline()) {
+      const record = await this.getOfflineRecord();
+      if (sequence === this.stockRequestSequence) {
+        this.stockLevels.set(record?.stock || {});
+      }
+      return;
+    }
+
+    const targets = new Map<string, StockTarget>();
+    for (const group of this.visibleProducts()) {
+      const groupId = String(group._id || group.id || '');
+      const variantTracked = this.isVariantTrackedGroupType(group.groupType);
+      for (const variant of group.variants || []) {
+        const variantId = String(variant._id || variant.id || '').trim();
+        if (variantId) {
+          targets.set(variantId, { groupId, variantTracked });
+        }
+      }
+    }
+
+    if (!targets.size) {
+      return;
+    }
+
+    try {
+      const levels = await firstValueFrom(this.fetchStockForTargets(targets));
+      if (sequence === this.stockRequestSequence) {
+        this.stockLevels.update((current) => ({ ...current, ...levels }));
+      }
+    } catch {
+      // Unknown stock never blocks adding items; the server still validates on place.
+    }
+  }
+
   getVariantCartQuantity(variant: PosProductVariant): number {
     const variantId = String(variant._id || variant.id || '').trim();
     if (!variantId) {
@@ -2909,17 +3560,29 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     this.categoriesError.set(null);
 
     if (this.storeSlug) {
-      if (this.offlineStorageEnabled() && this.getCatalogScope()) {
-        void this.loadStoredOrRemoteCatalog();
+      if (this.offlineMode.isOffline() && this.getCatalogScope()) {
+        void this.loadStoredCatalogOrFallback();
         return;
       }
 
-      this.ordersService.getStorefrontProductsContext(this.storeSlug)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (context) => this.applyLoadedCategories(this.getContextCategories(context)),
-          error: () => this.loadAdminCategories(),
-        });
+      this.loadStorefrontCategories();
+      return;
+    }
+
+    this.loadAdminCategories();
+  }
+
+  private loadStorefrontCategories(): void {
+    this.ordersService.getStorefrontProductsContext(this.storeSlug)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (context) => this.applyLoadedCategories(this.getContextCategories(context)),
+        error: () => void this.loadStoredCatalogOnNetworkFailure(),
+      });
+  }
+
+  private async loadStoredCatalogOnNetworkFailure(): Promise<void> {
+    if (this.offlineStorageEnabled() && await this.tryApplyStoredCatalog()) {
       return;
     }
 
@@ -3094,7 +3757,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     }
 
     if (search) {
-      if (this.offlineStorageEnabled()) {
+      if (this.offlineMode.isOffline()) {
         this.loadStoredSearchProducts(search);
       } else {
         this.loadStorefrontSearchProducts(search);
@@ -3106,7 +3769,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       return false;
     }
 
-    if (this.offlineStorageEnabled()) {
+    if (this.offlineMode.isOffline()) {
       const cachedDetail = this.cachedCategoryDetails[categoryId];
       if (cachedDetail) {
         this.applyStorefrontCategoryProducts(cachedDetail);
@@ -3161,32 +3824,39 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       });
   }
 
-  private async loadStoredOrRemoteCatalog(): Promise<void> {
+  private async tryApplyStoredCatalog(): Promise<boolean> {
     const scope = this.getCatalogScope();
     if (!scope) {
-      this.loadAdminCategories();
-      return;
+      return false;
     }
 
     try {
       const cached = await this.catalogCache.get(scope);
-      if (cached) {
-        this.applyCachedCatalog(cached);
-        return;
+      if (!cached) {
+        return false;
       }
 
-      const record = await this.fetchAndStoreCompleteCatalog(scope);
-      this.applyCachedCatalog(record);
-    } catch (error: unknown) {
-      this.categoriesLoading.set(false);
-      this.categoriesError.set(this.getErrorMessage(error, 'Failed to load catalog'));
+      this.applyCachedCatalog(cached);
+      void this.loadOfflineImages();
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  private async refreshStoredCatalog(): Promise<void> {
+  private async loadStoredCatalogOrFallback(): Promise<void> {
+    if (await this.tryApplyStoredCatalog()) {
+      return;
+    }
+
+    this.categoriesLoading.set(false);
+    this.categoriesError.set('No offline data is downloaded. Go online and download the catalog first.');
+  }
+
+  private async refreshStoredCatalog(): Promise<boolean> {
     const scope = this.getCatalogScope();
     if (!scope) {
-      return;
+      return false;
     }
 
     this.catalogRefreshing.set(true);
@@ -3194,24 +3864,37 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     this.categoriesError.set(null);
     this.productsError.set(null);
     try {
-      const record = await this.fetchAndStoreCompleteCatalog(scope);
+      const { record, failedDatasets } = await this.fetchAndStoreCompleteCatalog(scope);
       this.applyCachedCatalog(record);
-      this.toast.success('Catalog refreshed successfully.');
+      this.applySyncedSettings(record, failedDatasets);
+      const imageResult = await this.syncOfflineImages(record);
+      if (imageResult.failed > 0) {
+        failedDatasets.push(`${imageResult.failed} images`);
+      }
+      if (failedDatasets.length) {
+        this.toast.warning(`Some data could not be downloaded: ${failedDatasets.join(', ')}.`);
+      }
+      return true;
     } catch (error: unknown) {
-      this.toast.error(this.getErrorMessage(error, 'Failed to refresh catalog'));
+      this.toast.error(this.getErrorMessage(error, 'Failed to download offline data'));
+      return false;
     } finally {
       this.catalogRefreshing.set(false);
       this.catalogCache.activeRefreshing.set(false);
     }
   }
 
-  private async fetchAndStoreCompleteCatalog(scope: CreateOrderCatalogScope): Promise<CreateOrderCatalogCacheRecord> {
+  private async fetchAndStoreCompleteCatalog(
+    scope: CreateOrderCatalogScope,
+  ): Promise<{ record: CreateOrderCatalogCacheRecord; failedDatasets: string[] }> {
     const context = await firstValueFrom(this.ordersService.getStorefrontProductsContext(scope.storeSlug));
     const categoryIds = this.getContextCategories(context).map((category) => String(category._id || '')).filter(Boolean);
-    const details = categoryIds.length
-      ? await firstValueFrom(forkJoin(categoryIds.map((categoryId) =>
-          this.ordersService.getStorefrontCategoryProducts(scope.storeSlug, categoryId))))
+    const categoryResults = categoryIds.length
+      ? await this.fetchCategoryDetailsLimited(scope.storeSlug, categoryIds)
       : [];
+    const details = categoryResults.filter(
+      (detail): detail is ProductsTabCategoryDetail => detail !== null
+    );
     const categoryDetails = details.reduce<Record<string, ProductsTabCategoryDetail>>((result, detail) => {
       const categoryId = String(detail.category?.id || '').trim();
       if (categoryId) {
@@ -3220,7 +3903,267 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       return result;
     }, {});
 
-    return this.catalogCache.replace(scope, context, categoryDetails);
+    const previous = await this.catalogCache.get(scope).catch(() => null);
+    const failedDatasets: string[] = [];
+    const failedCategoryCount = categoryResults.filter((detail) => detail === null).length;
+    if (failedCategoryCount > 0) {
+      failedDatasets.push(`${failedCategoryCount} categories`);
+    }
+    const [
+      packs, customers, offers, paymentOptions, businessProfile, billTemplates, tenantConfig,
+      taxProfiles, groupTaxProfiles, stock, holdingOrders, session, orderCount,
+    ] = await Promise.all([
+      this.fetchDataset(
+        'packs',
+        this.fetchAllPages((page) => this.packsService.listPacks({ page, limit: CATALOG_SYNC_PAGE_SIZE, status: 'ACTIVE' })),
+        previous?.packs ?? [],
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'customers',
+        this.fetchAllPages((page) => this.customerService.listCustomers(page, CATALOG_SYNC_PAGE_SIZE)),
+        previous?.customers ?? [],
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'offers',
+        this.offerService.listOffers({ page: 1, limit: 200, sortBy: 'priority', sortOrder: 'asc' }).pipe(
+          map((response) => this.filterConfiguredOffers(Array.isArray(response?.data) ? response.data : [])),
+        ),
+        previous?.offers ?? [],
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'payment options',
+        this.paymentOptionsService.get().pipe(map((response) => response.data ?? null)),
+        previous?.paymentOptions ?? null,
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'business profile',
+        this.businessDetailsService.getBusinessDetails().pipe(map((response) => response?.data || null)),
+        previous?.businessProfile ?? null,
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'bill templates',
+        forkJoin({
+          assignments: this.billingTemplateService.listAssignments().pipe(map((response) => response.data?.assignments || [])),
+          templates: this.billingTemplateService.listTemplates().pipe(map((response) => response.data?.templates || [])),
+        }),
+        previous?.billTemplates ?? { assignments: [], templates: [] },
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'store settings',
+        this.ordersService.getTenantConfig().pipe(map((response) => response.data ?? null)),
+        previous?.tenantConfig ?? null,
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'tax profiles',
+        this.ordersService.listTaxProfiles().pipe(map((response) => response.data || [])),
+        previous?.taxProfiles ?? [],
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'product tax mapping',
+        this.fetchAllPages((page) => this.ordersService.listGroups({ page, limit: CATALOG_SYNC_PAGE_SIZE })).pipe(
+          map((groups) => groups.reduce<Record<string, string | null>>((result, group) => {
+            result[String(group._id)] = group.taxProfileId ? String(group.taxProfileId) : null;
+            return result;
+          }, {})),
+        ),
+        previous?.groupTaxProfiles ?? {},
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'stock levels',
+        this.fetchStockLevels(categoryDetails),
+        previous?.stock ?? {},
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'holding orders',
+        this.fetchHoldingOrdersForSync(),
+        previous?.holdingOrders ?? [],
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'user session',
+        this.authSession.refreshStoredSession().pipe(
+          switchMap((refreshed) => refreshed
+            ? of(this.authSession.session())
+            : throwError(() => new Error('Session refresh failed'))),
+        ),
+        previous?.session ?? this.authSession.session(),
+        failedDatasets,
+      ),
+      this.fetchDataset(
+        'order usage',
+        this.ordersService.listOrders({ page: 1, limit: 1 }).pipe(map((response) => response.pagination?.total ?? null)),
+        previous?.orderCount ?? null,
+        failedDatasets,
+      ),
+    ]);
+
+    const record = await this.catalogCache.replace(scope, {
+      context,
+      categoryDetails,
+      packs,
+      customers,
+      offers,
+      paymentOptions,
+      businessProfile,
+      billTemplates,
+      tenantConfig,
+      taxProfiles,
+      groupTaxProfiles,
+      stock,
+      holdingOrders,
+      session: session ? { ...session } : null,
+      orderCount,
+    });
+    return { record, failedDatasets };
+  }
+
+  private async fetchCategoryDetailsLimited(
+    storeSlug: string,
+    categoryIds: string[],
+  ): Promise<Array<ProductsTabCategoryDetail | null>> {
+    const details: Array<ProductsTabCategoryDetail | null> = categoryIds.map(() => null);
+    let nextIndex = 0;
+    const workers = Array.from(
+      { length: Math.min(3, categoryIds.length) },
+      async () => {
+        while (nextIndex < categoryIds.length) {
+          const index = nextIndex++;
+          const categoryId = categoryIds[index];
+          try {
+            details[index] = await firstValueFrom(
+              this.ordersService
+                .getStorefrontCategoryProducts(storeSlug, categoryId)
+                .pipe(timeout({ first: 45000 }))
+            );
+          } catch {
+            details[index] = null;
+          }
+        }
+      }
+    );
+    await Promise.all(workers);
+    return details;
+  }
+
+  private fetchStockLevels(
+    categoryDetails: Record<string, ProductsTabCategoryDetail>,
+  ): Observable<Record<string, OfflineStockEntry>> {
+    const targets = new Map<string, StockTarget>();
+    for (const detail of Object.values(categoryDetails)) {
+      const trackedGroupIds = new Set(
+        (detail.groups || []).filter((group) => this.isVariantTrackedGroupType(group.groupType)).map((group) => String(group.id)),
+      );
+      for (const variant of detail.variants || []) {
+        const groupId = String(variant.groupId);
+        targets.set(String(variant.id), { groupId, variantTracked: trackedGroupIds.has(groupId) });
+      }
+    }
+
+    return this.fetchStockForTargets(targets);
+  }
+
+  private isVariantTrackedGroupType(groupType?: string): boolean {
+    return isVariantTrackedGroupType(groupType);
+  }
+
+  private fetchStockForTargets(targets: Map<string, StockTarget>): Observable<Record<string, OfflineStockEntry>> {
+    return this.offlineCatalogManager.fetchStockLevels(targets);
+  }
+
+  private fetchHoldingOrdersForSync(): Observable<Order[]> {
+    return this.fetchAllPages((page) => this.ordersService.listOrders({
+      status: 'DRAFT',
+      page,
+      limit: 100,
+      sortBy: 'createdAt',
+      order: 'desc',
+    })).pipe(
+      switchMap((drafts) => {
+        const holds = drafts
+          .filter((order) => String(order.status || '').toUpperCase() === 'DRAFT')
+          .slice(0, CATALOG_SYNC_MAX_HOLDS);
+        return holds.length
+          ? forkJoin(holds.map((order) => this.ordersService.getOrderById(order._id).pipe(map((response) => response.data))))
+          : of([] as Order[]);
+      }),
+    );
+  }
+
+  private async fetchDataset<T>(label: string, request: Observable<T>, fallback: T, failedDatasets: string[]): Promise<T> {
+    try {
+      return await firstValueFrom(request);
+    } catch {
+      failedDatasets.push(label);
+      return fallback;
+    }
+  }
+
+  private fetchAllPages<T>(
+    fetchPage: (page: number) => Observable<{ data: T[]; pagination?: { hasMore?: boolean } }>,
+  ): Observable<T[]> {
+    return fetchPage(1).pipe(
+      expand((response, index) => (
+        response.pagination?.hasMore && index + 1 < CATALOG_SYNC_MAX_PAGES ? fetchPage(index + 2) : EMPTY
+      )),
+      reduce((rows: T[], response) => [...rows, ...(response.data || [])], [] as T[]),
+    );
+  }
+
+  private applySyncedSettings(record: CreateOrderCatalogCacheRecord, failedDatasets: string[]): void {
+    if (!failedDatasets.includes('offers')) {
+      this.applyConfiguredOffers(record.offers);
+    }
+    if (!failedDatasets.includes('payment options')) {
+      this.paymentOptions.set(this.normalizePaymentOptions(record.paymentOptions));
+    }
+    if (!failedDatasets.includes('business profile')) {
+      this.applyBusinessProfile(record.businessProfile);
+    }
+  }
+
+  private async syncOfflineImages(record: CreateOrderCatalogCacheRecord): Promise<{ saved: number; failed: number }> {
+    try {
+      const targets = this.catalogCache.collectImageTargets(record, this.getOfflineImageOptions(record));
+      const result = await this.catalogCache.syncImages(targets);
+      await this.loadOfflineImages();
+      return result;
+    } catch {
+      return { saved: 0, failed: 0 };
+    }
+  }
+
+  private getOfflineImageOptions(record: CreateOrderCatalogCacheRecord): OfflineImageOptions {
+    const config = record.tenantConfig?.createOrderConfig ?? this.createOrderConfigSnapshot;
+    return {
+      categories: config?.syncCategoryImages === true,
+      products: config?.syncProductImages === true,
+      productMode: config?.productImageSyncMode ?? 'THUMBNAIL',
+    };
+  }
+
+  private async loadOfflineImages(): Promise<void> {
+    try {
+      const imageUrls = await this.catalogCache.loadImageUrls();
+      this.catalogCache.releaseImageUrls(this.offlineImageUrls());
+      this.offlineImageUrls.set(imageUrls);
+    } catch {
+      // Images fall back to their network URLs.
+    }
+  }
+
+  resolveImageUrl(url: string | null | undefined): string {
+    const normalizedUrl = String(url || '').trim();
+    return this.offlineImageUrls().get(normalizedUrl) || normalizedUrl;
   }
 
   private applyCachedCatalog(record: CreateOrderCatalogCacheRecord): void {
@@ -3255,7 +4198,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     return categories;
   }
 
-  private applyStorefrontCategoryProducts(detail: ProductsTabCategoryDetail): void {
+  private mapStorefrontCategoryProducts(detail: ProductsTabCategoryDetail): PosProductGroup[] {
     const variantsByGroupId = new Map<string, PosProductVariant[]>();
     for (const row of detail.variants || []) {
       const groupId = String(row.groupId || '').trim();
@@ -3282,24 +4225,35 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
           actualPrice: Number(row.effectivePrice?.actualPrice || 0),
         },
         status: row.status,
+        optionSelections: row.optionSelections || [],
         images: row.images || [],
       });
       variantsByGroupId.set(groupId, variants);
     }
 
-    const products: PosProductGroup[] = (detail.groups || []).map((group) => ({
+    return (detail.groups || []).map((group) => ({
       _id: group.id,
       id: group.id,
       categoryId: detail.category.id,
       name: group.name,
       imageUrl: group.imageUrl,
       groupType: group.groupType,
+      productDisplayMode: group.productDisplayMode,
+      primaryAttributeIds: group.primaryAttributeIds,
+      defaultSelection: group.defaultSelection,
+      defaultMeasure: group.defaultMeasure,
+      defaultVariantId: group.defaultVariantId,
+      optionAxes: group.optionAxes,
+      productAttributes: group.productAttributes,
       baseUnitId: group.baseUnitId,
       allowedUnits: group.allowedUnits || [],
       status: 'ACTIVE',
       variants: variantsByGroupId.get(group.id) || [],
     }));
+  }
 
+  private applyStorefrontCategoryProducts(detail: ProductsTabCategoryDetail): void {
+    const products = this.mapStorefrontCategoryProducts(detail);
     this.products.set(products);
     this.productsTotal.set(detail.pagination?.total || detail.variants.length);
     this.productsHasMore.set(false);
@@ -3325,7 +4279,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     for (const detail of Object.values(this.cachedCategoryDetails)) {
       const groupsById = new Map((detail.groups || []).map((group) => [group.id, group]));
       for (const row of detail.variants || []) {
-        const searchableText = `${row.name || ''} ${row.groupName || ''} ${row.unitSymbol || ''}`.toLowerCase();
+        const searchableText = `${row.name || ''} ${row.groupName || ''} ${row.unitSymbol || ''} ${row.sku || ''} ${row.barcode || ''}`.toLowerCase();
         if (!searchableText.includes(normalizedSearch)) {
           continue;
         }
@@ -3339,6 +4293,13 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
           name: row.groupName || groupSummary?.name || 'Product',
           imageUrl: groupSummary?.imageUrl || row.groupImageUrl,
           groupType: groupSummary?.groupType,
+          productDisplayMode: groupSummary?.productDisplayMode,
+          primaryAttributeIds: groupSummary?.primaryAttributeIds,
+          defaultSelection: groupSummary?.defaultSelection,
+          defaultMeasure: groupSummary?.defaultMeasure,
+          defaultVariantId: groupSummary?.defaultVariantId,
+          optionAxes: groupSummary?.optionAxes,
+          productAttributes: groupSummary?.productAttributes,
           baseUnitId: groupSummary?.baseUnitId,
           allowedUnits: groupSummary?.allowedUnits || [],
           status: 'ACTIVE' as const,
@@ -3362,6 +4323,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
             actualPrice: Number(row.effectivePrice?.actualPrice || 0),
           },
           status: row.status,
+          optionSelections: row.optionSelections || [],
           images: row.images || [],
         });
         productsByGroupId.set(groupId, product);
@@ -3396,6 +4358,8 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
             String(variant?.groupName || ''),
             String(variant?.variantLabel || ''),
             String(variant?.unitSymbol || ''),
+            String(variant?.sku || ''),
+            String(variant?.barcode || ''),
           ].join(' ').toLowerCase();
           return searchableText.includes(normalizedSearch);
         });
@@ -3468,6 +4432,14 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       return;
     }
 
+    if (this.offlineMode.isOffline()) {
+      this.customMeasuredAmount.set(0);
+      this.customPreviewBaseQuantity.set(0);
+      this.customPriceLoading.set(false);
+      this.customPriceError.set('Custom-measured pricing needs an internet connection.');
+      return;
+    }
+
     this.customPriceLoading.set(true);
     this.customPriceError.set(null);
     this.ordersService.previewStorefrontGroupPrice(this.storeSlug, groupId, quantity, unitId)
@@ -3521,13 +4493,21 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
 
     this.storefrontSearchRequest?.unsubscribe();
     this.storefrontSearchRequest = this.ordersService.searchStorefrontProducts(this.storeSlug, normalizedSearch)
+      .pipe(switchMap((results) => {
+        const categoryIds = [...new Set(results.items.map((item) => item.categoryId).filter((id): id is string => !!id))];
+        if (!categoryIds.length) return of({ results, details: [] as ProductsTabCategoryDetail[] });
+        return forkJoin(categoryIds.map((id) => this.ordersService.getStorefrontCategoryProducts(this.storeSlug, id)))
+          .pipe(map((details) => ({ results, details })));
+      }))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (results) => {
+        next: ({ results, details }) => {
           if (requestToken !== this.activeProductsRequestToken) {
             return;
           }
 
+          const groups = new Map(details.flatMap((detail) => detail.groups).map((group) => [group.id, group]));
+          const variants = new Map(details.flatMap((detail) => detail.variants).map((variant) => [variant.id, variant]));
           const productsByGroupId = new Map<string, PosProductGroup>();
           for (const item of results.items || []) {
             const groupId = String(item.groupId || '').trim();
@@ -3536,12 +4516,24 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
               continue;
             }
 
+            const groupSummary = groups.get(groupId);
+            const catalogVariant = variants.get(variantId);
             const product = productsByGroupId.get(groupId) || {
               _id: groupId,
               id: groupId,
               categoryId: item.categoryId,
               name: item.groupName || 'Product',
               imageUrl: item.imageUrl,
+              groupType: groupSummary?.groupType,
+              baseUnitId: groupSummary?.baseUnitId,
+              allowedUnits: groupSummary?.allowedUnits,
+              productDisplayMode: groupSummary?.productDisplayMode,
+              primaryAttributeIds: groupSummary?.primaryAttributeIds,
+              defaultSelection: groupSummary?.defaultSelection,
+              defaultMeasure: groupSummary?.defaultMeasure,
+              defaultVariantId: groupSummary?.defaultVariantId,
+              optionAxes: groupSummary?.optionAxes,
+              productAttributes: groupSummary?.productAttributes,
               status: 'ACTIVE' as const,
               variants: [],
             };
@@ -3554,15 +4546,17 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
               displayName: item.variantName || item.groupName || 'Product',
               groupName: item.groupName,
               variantLabel: item.variantLabel,
-              quantity: 0,
-              unitSymbol: item.unitSymbol,
-              convertedQuantity: 0,
+              quantity: catalogVariant?.quantity || 0,
+              unitId: catalogVariant?.unitId,
+              unitSymbol: catalogVariant?.unitSymbol || item.unitSymbol,
+              convertedQuantity: catalogVariant?.convertedQuantity || 0,
+              optionSelections: catalogVariant?.optionSelections || [],
               effectivePrice: {
                 sellingPrice: Number(item.price || 0),
                 anchorPrice: 0,
               },
               status: 'ACTIVE',
-              images: item.imageUrl ? [{ url: item.imageUrl }] : [],
+              images: catalogVariant?.images || (item.imageUrl ? [{ url: item.imageUrl }] : []),
             });
             productsByGroupId.set(groupId, product);
           }
@@ -4270,6 +5264,13 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       return;
     }
 
+    if (this.offlineMode.isOffline()) {
+      this.offerNudgeSummary.set(null);
+      this.offerPreview.set(null);
+      this.offerInsightsLoading.set(false);
+      return;
+    }
+
     if (this.offerRefreshTimeout) {
       clearTimeout(this.offerRefreshTimeout);
     }
@@ -4664,38 +5665,44 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
       .subscribe({
         next: (response) => {
           const offers = Array.isArray(response?.data) ? response.data : [];
-          const configured = offers.filter((offer) => {
-            const status = String(offer.status || '').toUpperCase();
-            return status === 'ACTIVE' || status === 'PAUSED' || status === 'DRAFT';
-          });
-          this.configuredOffers.set(configured);
-          this.configuredOffersLoading.set(false);
-          this.configuredOffersLoaded.set(true);
+          this.applyConfiguredOffers(this.filterConfiguredOffers(offers));
         },
         error: () => {
-          this.configuredOffers.set([]);
-          this.configuredOffersLoading.set(false);
-          this.configuredOffersLoaded.set(true);
+          void this.getOfflineRecord().then((record) => this.applyConfiguredOffers(record?.offers || []));
         },
       });
+  }
+
+  private filterConfiguredOffers(offers: Offer[]): Offer[] {
+    return offers.filter((offer) => {
+      const status = String(offer.status || '').toUpperCase();
+      return status === 'ACTIVE' || status === 'PAUSED' || status === 'DRAFT';
+    });
+  }
+
+  private applyConfiguredOffers(offers: Offer[]): void {
+    this.configuredOffers.set(offers);
+    this.configuredOffersLoading.set(false);
+    this.configuredOffersLoaded.set(true);
   }
 
   private loadBusinessProfile(): void {
     this.businessDetailsService.getBusinessDetails()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response) => {
-          const profile = response?.data || null;
-          this.businessProfile.set(profile);
-          const displayName = String(profile?.legalBusinessName || profile?.accountName || '').trim();
-          if (displayName) {
-            this.storeDisplayName.set(displayName);
-          }
-        },
+        next: (response) => this.applyBusinessProfile(response?.data || null),
         error: () => {
-          this.businessProfile.set(null);
+          void this.getOfflineRecord().then((record) => this.applyBusinessProfile(record?.businessProfile || null));
         },
       });
+  }
+
+  private applyBusinessProfile(profile: BusinessProfile | null): void {
+    this.businessProfile.set(profile);
+    const displayName = String(profile?.legalBusinessName || profile?.accountName || '').trim();
+    if (displayName) {
+      this.storeDisplayName.set(displayName);
+    }
   }
 
   private formatOfferTypeLabel(value: string): string {
@@ -4736,6 +5743,11 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     this.billTemplateConfig.set(null);
     this.billTemplateName.set('');
 
+    if (this.offlineMode.isOffline()) {
+      void this.restoreOfflineBillTemplate(billOrderType);
+      return;
+    }
+
     forkJoin({
       assignments: this.billingTemplateService.listAssignments(),
       templates: this.billingTemplateService.listTemplates(),
@@ -4771,16 +5783,37 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
                 this.billTemplateLoading.set(false);
               },
               error: () => {
-                this.billTemplateLoading.set(false);
-                this.toast.error('Unable to load assigned bill template.');
+                void this.restoreOfflineBillTemplate(billOrderType, 'Unable to load assigned bill template.');
               },
             });
         },
         error: () => {
-          this.billTemplateLoading.set(false);
-          this.toast.error('Unable to load bill template assignments.');
+          void this.restoreOfflineBillTemplate(billOrderType, 'Unable to load bill template assignments.');
         },
       });
+  }
+
+  private async restoreOfflineBillTemplate(billOrderType: BillOrderType, errorMessage?: string): Promise<void> {
+    const record = await this.getOfflineRecord();
+    const templates = record?.billTemplates?.templates || [];
+    const assignment = record?.billTemplates?.assignments?.find((row) => row.orderType === billOrderType);
+    const template = templates.find((row) => row.isDefault && row.isActive)
+      || templates.find((row) => row.isDefault)
+      || templates.find((row) => row.id === assignment?.templateId)
+      || templates.find((row) => row.isActive)
+      || templates[0]
+      || null;
+
+    this.billTemplateLoading.set(false);
+    if (!template) {
+      if (errorMessage) {
+        this.toast.error(errorMessage);
+      }
+      return;
+    }
+
+    this.billTemplateConfig.set(template.configuration || null);
+    this.billTemplateName.set(String(template.name || '').trim());
   }
 
   private toBillOrderType(orderType: CareOrderType): BillOrderType {
@@ -4811,27 +5844,24 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
         return;
       }
 
-      const draftPayload = this.buildCreateDraftPayload(customerId);
-      const draftResponse = await firstValueFrom(this.ordersService.createDraft(draftPayload));
-      const placedResponse = await firstValueFrom(this.ordersService.placeOrder(draftResponse.data.draftId, {
-        paymentMode,
-        paymentCollectionStage: 'AT_ORDER',
-        paymentReceived: true,
-      }));
+      const completedOrderType = this.orderType();
+      const offline = this.offlineMode.isOffline();
+      const orderNo = offline
+        ? await this.queueOfflineOrder(customerId, paymentMode)
+        : await this.placeOrderOnServer(customerId, paymentMode);
 
       const completedAt = new Date();
-      const completedOrderType = this.orderType();
       this.paymentProcessedAt.set(completedAt);
       this.paymentStatus.set('PAID');
       this.orderStatus.set('COMPLETED');
 
       this.completedTransaction.set({
-        orderNo: String(placedResponse.data.orderNo || '').trim(),
+        orderNo,
         paymentStatus: 'PAID',
         orderStatus: 'COMPLETED',
         previewValues: {
           ...this.billPreviewValues(),
-          'order.orderNo': String(placedResponse.data.orderNo || '').trim() || this.billPreviewValues()['order.orderNo'],
+          'order.orderNo': orderNo || this.billPreviewValues()['order.orderNo'],
         },
         previewItems: this.billPreviewItems(),
       });
@@ -4845,7 +5875,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
 
       this.prepareNextEmptyOrder();
       this.loadBillTemplateForCurrentOrderType(completedOrderType);
-      this.toast.success(`Order created: ${placedResponse.data.orderNo}`);
+      this.toast.success(offline ? `Order saved offline: ${orderNo}` : `Order created: ${orderNo}`);
     } catch (error: unknown) {
       this.toast.error(this.getErrorMessage(error, 'Failed to create the order after payment.'));
     } finally {
@@ -4853,11 +5883,49 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
     }
   }
 
+  private async placeOrderOnServer(customerId: string, paymentMode: OfflinePaymentMode): Promise<string> {
+    const draftPayload = this.buildCreateDraftPayload(customerId);
+    const draftResponse = await firstValueFrom(this.ordersService.createDraft(draftPayload));
+    const placedResponse = await firstValueFrom(this.ordersService.placeOrder(draftResponse.data.draftId, {
+      paymentMode,
+      paymentCollectionStage: 'AT_ORDER',
+      paymentReceived: true,
+    }));
+    void this.refreshStockLevels();
+    return String(placedResponse.data.orderNo || '').trim();
+  }
+
+  private async queueOfflineOrder(customerId: string, paymentMode: OfflinePaymentMode): Promise<string> {
+    const scope = this.requireOfflineScope();
+    const customer = this.customer();
+    const draft = this.buildCreateDraftPayload(customerId);
+    const existingOrders = (await this.offlineQueue.list()).filter((item) => item.type === 'ORDER').length;
+    const localOrderNo = `OFF-${this.formatLocalDateStamp(new Date())}-${String(existingOrders + 1).padStart(3, '0')}`;
+
+    await this.offlineQueue.enqueue(scope, {
+      type: 'ORDER',
+      payload: {
+        draft,
+        customer: { id: customerId, name: String(customer.name || '').trim(), phone: String(customer.phone || '').trim() },
+        localOrderNo,
+        placement: { paymentMode, paymentCollectionStage: 'AT_ORDER', paymentReceived: true },
+        snapshot: this.buildOfflineSnapshot(),
+      },
+    });
+    await this.catalogCache.deductStock(scope, draft.items).catch(() => undefined);
+    void this.refreshStockLevels();
+    return localOrderNo;
+  }
+
   private async resolveCustomerIdForPlacement(requireMemberForBilling: boolean): Promise<string> {
     const currentCustomer = this.customer();
     const existingId = String(currentCustomer.id || '').trim();
     if (existingId) {
       return existingId;
+    }
+
+    if (this.offlineMode.isOffline()) {
+      return this.resolveOfflineCustomerId(requireMemberForBilling);
     }
 
     const phone = String(currentCustomer.phone || '').replace(/\D/g, '');
@@ -5006,7 +6074,7 @@ export class NewCareOrderComponent implements OnInit, OnDestroy {
 
     this.resetOrderDraftState();
     this.customer.set({
-      id: typeof customer?._id === 'string' ? customer._id : undefined,
+      id: typeof customer?._id === 'string' && customer._id !== OFFLINE_WALK_IN_CUSTOMER_ID ? customer._id : undefined,
       name: customerName,
       phone: customerPhone,
     });

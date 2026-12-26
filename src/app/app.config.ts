@@ -7,12 +7,13 @@ import { provideTranslateHttpLoader } from '@ngx-translate/http-loader';
 import { routes } from './app.routes';
 import { ThemedModule } from '@gomlibs/ui';
 import { tenantHeadersInterceptor } from './core/http/tenant-headers.interceptor';
+import { offlineModeInterceptor } from './core/http/offline-mode.interceptor';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
-    provideHttpClient(withInterceptors([tenantHeadersInterceptor])),
+    provideHttpClient(withInterceptors([offlineModeInterceptor, tenantHeadersInterceptor])),
     provideRouter(routes),
     importProvidersFrom(
       TranslateModule.forRoot()

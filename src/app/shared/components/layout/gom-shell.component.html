@@ -43,25 +43,49 @@
             (ngModelChange)="onTopbarSearchChange($event)"
             placeholder="Search product name or scan barcode..."
           ></gom-lib-input>
+          <gom-lib-button type="button" variant="secondary" buttonTitle="Global product filters" aria-label="Global product filters" (buttonClick)="openOrderGlobalFilter()">
+            <i class="ri-equalizer-line" aria-hidden="true"></i>
+          </gom-lib-button>
         </div>
       }
     </div>
 
     <div class="gom-shell__topbar-actions">
       @if (isCreateOrderRoute() && catalogStorageEnabled()) {
-        <button
-          type="button"
-          class="gom-shell__action-button"
-          aria-label="Catalog synchronization"
-          title="Catalog synchronization"
-          (click)="openCatalogSyncModal()"
-        >
-          <i
-            class="ri-refresh-line"
-            [class.gom-shell__sync-icon--spinning]="catalogRefreshing()"
-            aria-hidden="true"
-          ></i>
-        </button>
+        @if (catalogRefreshing()) {
+          <span class="gom-shell__offline-status" role="status" aria-live="polite">
+            <i class="ri-loader-4-line gom-shell__sync-icon--spinning" aria-hidden="true"></i>
+            Downloading offline data...
+          </span>
+        } @else if (offlineSyncing()) {
+          <span class="gom-shell__offline-status" role="status" aria-live="polite">
+            <i class="ri-loader-4-line gom-shell__sync-icon--spinning" aria-hidden="true"></i>
+            Syncing offline data{{ offlineSyncProgress() ? ' ' + offlineSyncProgress()!.done + '/' + offlineSyncProgress()!.total : '' }}...
+          </span>
+        }
+
+        @if (offlineQueueSummary().total > 0 && !offlineSyncing()) {
+          <button
+            type="button"
+            class="gom-shell__offline-pending"
+            [class.gom-shell__offline-pending--failed]="offlineQueueSummary().failed > 0"
+            [attr.aria-label]="offlineQueueSummary().total + ' offline items waiting to sync'"
+            title="Offline items waiting to sync"
+            (click)="openOfflineSyncModal()"
+          >
+            <i class="ri-upload-cloud-2-line" aria-hidden="true"></i>
+            {{ offlineQueueSummary().total }}
+          </button>
+        }
+
+        <gom-lib-switch
+          leftText="Online"
+          rightText="Offline"
+          [checked]="isOffline()"
+          [disabled]="catalogRefreshing() || offlineSyncing()"
+          ariaLabel="Toggle offline mode"
+          (checkedChange)="onOfflineToggleClick()"
+        ></gom-lib-switch>
       }
 
       <!-- Notification Bell -->
@@ -278,42 +302,162 @@
 
   <gom-lib-modal
     [show]="catalogSyncModalOpen()"
-    title="Catalog Synchronization"
-    size="small"
-    [closeOnBackdropClick]="!catalogRefreshing()"
+    title="Go Offline"
+    size="large"
     (closed)="closeCatalogSyncModal()"
   >
     <div class="gom-shell__catalog-sync">
       <div class="gom-shell__catalog-sync-status">
         <i class="ri-database-2-line" aria-hidden="true"></i>
         <div>
-          <strong>Local catalog</strong>
-          <span>Last updated: {{ formatCatalogLastUpdated() }}</span>
+          <strong>Data stored on this device</strong>
+          <span>Last full download: {{ formatCatalogLastUpdated() }}</span>
+          <span>Stored images: {{ formatCatalogImageStats() }}</span>
         </div>
       </div>
-      <p>Resync downloads all available categories, products, and every sellable item page. Your current cart will not be changed.</p>
-      <div class="gom-shell__catalog-sync-actions">
-        <gom-lib-button
-          type="button"
-          variant="secondary"
-          [disabled]="catalogRefreshing()"
-          (buttonClick)="closeCatalogSyncModal()"
-        >Close</gom-lib-button>
-        <gom-lib-button
-          type="button"
-          variant="primary"
-          [disabled]="catalogRefreshing()"
-          (buttonClick)="resyncCatalog()"
-        >
-          <i
-            class="ri-refresh-line"
-            [class.gom-shell__sync-icon--spinning]="catalogRefreshing()"
-            aria-hidden="true"
-          ></i>
-          {{ catalogRefreshing() ? 'Synchronizing...' : 'Resync Catalog' }}
-        </gom-lib-button>
-      </div>
+
+      @if (catalogLastUpdated()) {
+        <div class="gom-shell__offline-bulk-actions">
+          <gom-lib-button type="button" variant="secondary" [disabled]="!!offlineDataBusy() || catalogRefreshing()" (buttonClick)="downloadAllNewOfflineData()">
+            <i [class]="offlineDataBusy() === 'download-all' ? 'ri-loader-4-line gom-shell__sync-icon--spinning' : 'ri-download-2-line'" aria-hidden="true"></i>
+            {{ offlineDataBusy() === 'download-all' ? 'Downloading...' : 'Download new data' }}
+          </gom-lib-button>
+          <gom-lib-button type="button" variant="secondary" [disabled]="!!offlineDataBusy() || catalogRefreshing()" (buttonClick)="updateAllOfflineData()">
+            <i [class]="offlineDataBusy() === 'update-all' ? 'ri-loader-4-line gom-shell__sync-icon--spinning' : 'ri-refresh-line'" aria-hidden="true"></i>
+            {{ offlineDataBusy() === 'update-all' ? 'Updating...' : 'Update offline data' }}
+          </gom-lib-button>
+          <gom-lib-button type="button" variant="secondary" [disabled]="!!offlineDataBusy() || catalogRefreshing()" (buttonClick)="requestRedownload()">
+            <i [class]="offlineDataBusy() === 'redownload' || catalogRefreshing() ? 'ri-loader-4-line gom-shell__sync-icon--spinning' : 'ri-download-cloud-2-line'" aria-hidden="true"></i>
+            {{ offlineDataBusy() === 'redownload' || catalogRefreshing() ? 'Downloading...' : 'Re-download' }}
+          </gom-lib-button>
+        </div>
+        <gom-lib-tabs [tabs]="offlineDataTabs()" [activeTab]="offlineDataTab()" (tabChange)="setOfflineDataTab($event)">
+          <div class="gom-shell__offline-toolbar">
+            <gom-lib-button
+              type="button"
+              variant="secondary"
+              [disabled]="!!offlineDataBusy() || catalogRefreshing()"
+              (buttonClick)="downloadNewOfflineData()"
+            >
+              <i
+                [class]="offlineDataBusy() === 'download' ? 'ri-loader-4-line gom-shell__sync-icon--spinning' : 'ri-download-2-line'"
+                aria-hidden="true"
+              ></i>
+              {{ offlineDownloadNewLabel() }}
+            </gom-lib-button>
+          </div>
+          <gom-lib-table
+            [columns]="offlineActiveColumns()"
+            [rows]="offlineActiveRows()"
+            [dataMode]="'client'"
+            [totalItems]="offlineActiveRows().length"
+            [loading]="offlineOverviewLoading()"
+            [pageIndex]="0"
+            [pageSize]="5"
+            [pageSizeOptions]="[5, 10, 20]"
+            [enableRowSelection]="true"
+            [bulkActions]="offlineBulkActions"
+            [bulkActionBusyKey]="offlineDataBusy()"
+            [selectionItemLabel]="offlineSelectionLabel()"
+            [enableColumnSearch]="false"
+            [enableColumnVisibility]="false"
+            [showFilterButton]="false"
+            searchPlaceholder="Search offline data..."
+            emptyMessage="Nothing is stored for this section."
+            [mobileCardView]="true"
+            (rowAction)="onOfflineDataRowAction($event)"
+            (bulkAction)="onOfflineDataBulkAction($event)"
+          ></gom-lib-table>
+        </gom-lib-tabs>
+      } @else {
+        <p>Nothing has been downloaded yet. Download the catalog to keep billing without internet.</p>
+      }
     </div>
+    <footer class="gom-modal__action-layout" gom-modal-actions>
+      <gom-lib-button type="button" variant="secondary" [disabled]="!!offlineDataBusy() || catalogRefreshing()" (buttonClick)="closeCatalogSyncModal()">Cancel</gom-lib-button>
+      @if (catalogLastUpdated()) {
+        <gom-lib-button type="button" variant="primary" [disabled]="!!offlineDataBusy() || catalogRefreshing()" (buttonClick)="goOfflineWithoutDownload()">Go offline</gom-lib-button>
+      } @else {
+        <gom-lib-button type="button" variant="primary" [disabled]="!!offlineDataBusy() || catalogRefreshing()" (buttonClick)="downloadAndGoOffline()">
+          <i class="ri-download-cloud-2-line" aria-hidden="true"></i>
+          Download &amp; go offline
+        </gom-lib-button>
+      }
+    </footer>
+  </gom-lib-modal>
+
+  <gom-lib-confirmation-modal
+    [show]="offlineRedownloadConfirmOpen()"
+    title="Re-download everything"
+    message="Download all offline data again? Every item is replaced with the latest copy, items you deleted come back, and offers, tax profiles, packs, bill templates and store settings are refreshed too. This can take a while."
+    confirmText="Re-download"
+    cancelText="Cancel"
+    confirmVariant="primary"
+    (confirmed)="confirmRedownload()"
+    (cancelled)="cancelRedownload()"
+  ></gom-lib-confirmation-modal>
+
+  <gom-lib-confirmation-modal
+    [show]="!!offlineDeleteRequest()"
+    title="Delete offline data"
+    [message]="offlineDeleteMessage()"
+    confirmText="Delete"
+    cancelText="Cancel"
+    confirmVariant="danger"
+    [busy]="offlineDataBusy() === 'delete'"
+    (confirmed)="confirmOfflineDelete()"
+    (cancelled)="cancelOfflineDelete()"
+  ></gom-lib-confirmation-modal>
+
+  <gom-lib-modal
+    [show]="offlineSyncModalOpen()"
+    [title]="isOffline() ? 'Go Online' : 'Offline Data'"
+    size="large"
+    (closed)="closeOfflineSyncModal()"
+  >
+    <div class="gom-shell__catalog-sync">
+      <div class="gom-shell__catalog-sync-status">
+        <i class="ri-upload-cloud-2-line" aria-hidden="true"></i>
+        <div>
+          <strong>Waiting to sync</strong>
+          @if (offlineQueueSummary().total === 0) {
+            <span>Nothing is waiting to sync.</span>
+          } @else {
+            <span>Customers: {{ offlineQueueSummary().customers }}</span>
+            <span>Holds: {{ offlineQueueSummary().holds }}</span>
+            <span>Orders: {{ offlineQueueSummary().orders }}</span>
+            <span>Hold deletions: {{ offlineQueueSummary().holdDeletes }}</span>
+          }
+        </div>
+      </div>
+      @if (offlineQueueRows().length) {
+        <gom-lib-table
+          [columns]="offlineQueueColumns"
+          [rows]="offlineQueueRows()"
+          [dataMode]="'client'"
+          [totalItems]="offlineQueueRows().length"
+          [pageIndex]="0"
+          [pageSize]="5"
+          [pageSizeOptions]="[5, 10, 20]"
+          [showToolbar]="false"
+          emptyMessage="Nothing is waiting to sync."
+          [mobileCardView]="true"
+          (rowAction)="onOfflineQueueRowAction($event)"
+        ></gom-lib-table>
+      }
+      <p>Syncing runs in the background. You can keep working while it finishes.</p>
+    </div>
+    <footer class="gom-modal__action-layout" gom-modal-actions>
+      <gom-lib-button type="button" variant="secondary" (buttonClick)="closeOfflineSyncModal()">Cancel</gom-lib-button>
+      @if (isOffline() && offlineQueueSummary().total > 0) {
+        <gom-lib-button type="button" variant="secondary" (buttonClick)="goOnlineWithoutSync()">
+          {{ 'offlineSync.goOnline' | translate }}
+        </gom-lib-button>
+      }
+      <gom-lib-button type="button" variant="primary" (buttonClick)="syncOfflineData()">
+        {{ isOffline() ? (offlineQueueSummary().total ? 'Go online & sync' : 'Go online') : 'Sync now' }}
+      </gom-lib-button>
+    </footer>
   </gom-lib-modal>
 
   <gom-lib-modal

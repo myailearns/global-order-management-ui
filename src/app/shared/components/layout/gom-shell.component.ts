@@ -7,12 +7,20 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } fro
 import { TranslateModule } from '@ngx-translate/core';
 import { Subscription, filter, firstValueFrom, interval, map, startWith } from 'rxjs';
 import {
+  FormControlsModule,
   GomAlertToastComponent,
   GomAlertToastService,
   GomButtonComponent,
   GomConfirmationModalComponent,
   GomInputComponent,
   GomModalComponent,
+  GomTableBulkAction,
+  GomTableBulkActionEvent,
+  GomTableColumn,
+  GomTableComponent,
+  GomTableRow,
+  GomTabsComponent,
+  TabItem,
 } from '@gomlibs/ui';
 import { AuthSessionService } from '../../../core/auth/auth-session.service';
 import { FeatureConfigValue } from '../../../core/auth/auth-session.model';
@@ -22,7 +30,16 @@ import { AdminNotification, AdminNotificationService } from './admin-notificatio
 import { HeaderSearchService } from './header-search.service';
 import { NAV_ITEMS, NavItem } from './nav.config';
 import { OrdersService } from '../../../features/order/orders/orders.service';
-import { CreateOrderCatalogCacheService } from '../../../features/order/new-care-order/create-order-catalog-cache.service';
+import { CreateOrderCatalogCacheService, CreateOrderCatalogScope } from '../../../features/order/new-care-order/create-order-catalog-cache.service';
+import { OfflineModeService } from '../../../features/order/offline/offline-mode.service';
+import {
+  OfflineBulkResult,
+  OfflineCatalogManagerService,
+  OfflineCatalogOverview,
+  OfflineChangeResult,
+} from '../../../features/order/offline/offline-catalog-manager.service';
+import { OfflineQueueItem, OfflineQueueService } from '../../../features/order/offline/offline-queue.service';
+import { OfflineSyncResult, OfflineSyncService } from '../../../features/order/offline/offline-sync.service';
 import { TenantAccessService } from '../../../features/saas-tenant-admin/services/tenant-access.service';
 import { TenantAdminSummary } from '../../../features/saas-tenant-admin/models/tenant-access.model';
 
@@ -38,6 +55,26 @@ interface SubscriptionFeatureModule {
   rows: SubscriptionFeatureRow[];
 }
 
+type OfflineDataTab = 'categories' | 'products' | 'customers';
+
+interface OfflineDeleteRequest {
+  tab: OfflineDataTab;
+  ids: string[];
+}
+
+const OFFLINE_TAB_LABELS: Record<OfflineDataTab, { singular: string; plural: string }> = {
+  categories: { singular: 'category', plural: 'categories' },
+  products: { singular: 'product', plural: 'products' },
+  customers: { singular: 'customer', plural: 'customers' },
+};
+
+const formatOfflineDate = (value: unknown): string => {
+  const date = new Date(String(value));
+  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString();
+};
+
+const formatOfflinePrice = (value: number): string => `₹${Number(value || 0).toFixed(2).replace(/\.00$/, '')}`;
+
 @Component({
   selector: 'gom-lib-shell',
   standalone: true,
@@ -48,11 +85,14 @@ interface SubscriptionFeatureModule {
     RouterLinkActive,
     RouterOutlet,
     TranslateModule,
+    FormControlsModule,
     GomAlertToastComponent,
     GomButtonComponent,
     GomConfirmationModalComponent,
     GomInputComponent,
     GomModalComponent,
+    GomTableComponent,
+    GomTabsComponent,
   ],
   templateUrl: './gom-shell.component.html',
   styleUrl: './gom-shell.component.scss',
@@ -66,10 +106,17 @@ export class GomShellComponent implements OnInit, OnDestroy {
   private readonly headerSearch = inject(HeaderSearchService);
   private readonly ordersService = inject(OrdersService);
   private readonly catalogCache = inject(CreateOrderCatalogCacheService);
+  private readonly offlineMode = inject(OfflineModeService);
+  private readonly offlineQueue = inject(OfflineQueueService);
+  private readonly offlineSync = inject(OfflineSyncService);
+  private readonly offlineCatalogManager = inject(OfflineCatalogManagerService);
   private readonly tenantAccessService = inject(TenantAccessService);
   private readonly toast = inject(GomAlertToastService);
 
   readonly menuOpen = signal(false);
+  openOrderGlobalFilter(): void {
+    this.headerSearch.requestFilter();
+  }
   readonly desktopNavCollapsed = signal(false);
   readonly currentLanguage = signal<AppLanguage>(this.i18n.currentLanguage());
   readonly currentSession = this.authSession.session;
@@ -126,6 +173,225 @@ export class GomShellComponent implements OnInit, OnDestroy {
   readonly catalogStorageEnabled = this.catalogCache.activeEnabled;
   readonly catalogLastUpdated = this.catalogCache.activeLastUpdated;
   readonly catalogRefreshing = this.catalogCache.activeRefreshing;
+  readonly catalogImageStats = this.catalogCache.activeImageStats;
+  readonly isOffline = this.offlineMode.isOffline;
+  readonly offlineSyncing = this.offlineSync.syncing;
+  readonly offlineSyncProgress = this.offlineSync.progress;
+  readonly offlineQueueSummary = this.offlineQueue.summary;
+  readonly offlineSyncModalOpen = signal(false);
+  readonly offlineQueueItems = signal<OfflineQueueItem[]>([]);
+  readonly offlineQueueRows = computed<GomTableRow[]>(() => this.offlineQueueItems().map((item) => this.toOfflineQueueRow(item)));
+  readonly offlineQueueColumns: GomTableColumn[] = [
+    { key: 'typeLabel', header: 'Type', width: '120px' },
+    { key: 'reference', header: 'Reference' },
+    { key: 'customer', header: 'Customer' },
+    { key: 'itemCount', header: 'Items', width: '80px', cellAlign: 'right', headerAlign: 'right' },
+    {
+      key: 'total',
+      header: 'Total',
+      width: '110px',
+      cellAlign: 'right',
+      headerAlign: 'right',
+      format: (value) => (typeof value === 'number' ? `₹${value.toFixed(2)}` : '-'),
+    },
+    {
+      key: 'createdAt',
+      header: 'Created',
+      width: '170px',
+      format: (value) => new Date(String(value)).toLocaleString(),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      width: '110px',
+      chipTone: (value) => (value === 'Failed' ? 'danger' : 'pending'),
+    },
+    { key: 'lastError', header: 'Error', width: '260px', textMode: 'wrap' },
+    {
+      key: 'actions',
+      header: 'Actions',
+      width: '120px',
+      actionButtons: [{
+        actionKey: 'discard',
+        label: () => 'Discard',
+        icon: 'ri-delete-bin-line',
+        variant: 'secondary',
+        disabled: (row) => row['status'] !== 'Failed',
+        disabledTooltip: 'Only items that failed to sync can be discarded.',
+      }],
+    },
+  ];
+
+  readonly offlineDataTab = signal<OfflineDataTab>('categories');
+  readonly offlineOverview = signal<OfflineCatalogOverview | null>(null);
+  readonly offlineOverviewLoading = signal(false);
+  readonly offlineDataBusy = signal<'update' | 'delete' | 'download' | 'download-all' | 'update-all' | 'redownload' | null>(null);
+  readonly offlineRedownloadConfirmOpen = signal(false);
+  readonly offlineDeleteRequest = signal<OfflineDeleteRequest | null>(null);
+  private readonly cartVariantIds = computed(() => new Set(this.catalogCache.activeCart().variantIds));
+  readonly offlineDataTabs = computed<TabItem[]>(() => {
+    const overview = this.offlineOverview();
+    return [
+      { id: 'categories', label: `Categories (${overview?.categories.length ?? 0})` },
+      { id: 'products', label: `Products (${overview?.products.length ?? 0})` },
+      { id: 'customers', label: `Customers (${overview?.customers.length ?? 0})` },
+    ];
+  });
+  readonly offlineCategoryRows = computed<GomTableRow[]>(() => {
+    const inCart = this.cartVariantIds();
+    return (this.offlineOverview()?.categories ?? []).map((item) => {
+      const locked = item.variantIds.some((id) => inCart.has(id));
+      return {
+        _id: item.id,
+        name: item.name,
+        productCount: item.productCount,
+        updatedAt: item.updatedAt,
+        status: locked ? 'In cart' : 'Downloaded',
+        deleteLocked: locked,
+        updateLocked: false,
+        lockReason: 'Has products in the current cart. Remove them from the cart to delete.',
+      };
+    });
+  });
+  readonly offlineProductRows = computed<GomTableRow[]>(() => {
+    const inCart = this.cartVariantIds();
+    return (this.offlineOverview()?.products ?? []).map((item) => {
+      const locked = item.variantIds.some((id) => inCart.has(id));
+      return {
+        _id: item.id,
+        name: item.name,
+        categories: item.categories,
+        variantCount: item.variantCount,
+        price: item.minPrice === item.maxPrice
+          ? formatOfflinePrice(item.minPrice)
+          : `${formatOfflinePrice(item.minPrice)} - ${formatOfflinePrice(item.maxPrice)}`,
+        stock: item.stock === null ? '-' : String(Math.round(item.stock * 100) / 100),
+        updatedAt: item.updatedAt,
+        status: locked ? 'In cart' : 'Downloaded',
+        deleteLocked: locked,
+        updateLocked: false,
+        lockReason: 'In the current cart. Remove it from the cart to delete.',
+      };
+    });
+  });
+  readonly offlineCustomerRows = computed<GomTableRow[]>(() => {
+    const currentCustomerId = this.catalogCache.activeCart().customerId;
+    return (this.offlineOverview()?.customers ?? []).map((item) => {
+      const inOrder = !!currentCustomerId && item.id === currentCustomerId;
+      return {
+        _id: item.id,
+        name: item.name,
+        phone: item.phone,
+        email: item.email || '-',
+        updatedAt: item.updatedAt,
+        status: item.pendingSync ? 'Waiting to sync' : inOrder ? 'In order' : 'Downloaded',
+        deleteLocked: inOrder || item.pendingSync,
+        updateLocked: item.pendingSync,
+        lockReason: item.pendingSync
+          ? 'Created offline and waiting to sync.'
+          : 'Selected on the current order. Change the customer to delete.',
+      };
+    });
+  });
+  readonly offlineActiveRows = computed<GomTableRow[]>(() => {
+    switch (this.offlineDataTab()) {
+      case 'products':
+        return this.offlineProductRows();
+      case 'customers':
+        return this.offlineCustomerRows();
+      default:
+        return this.offlineCategoryRows();
+    }
+  });
+  readonly offlineActiveColumns = computed<GomTableColumn[]>(() => {
+    switch (this.offlineDataTab()) {
+      case 'products':
+        return this.offlineProductColumns;
+      case 'customers':
+        return this.offlineCustomerColumns;
+      default:
+        return this.offlineCategoryColumns;
+    }
+  });
+  readonly offlineSelectionLabel = computed(() => OFFLINE_TAB_LABELS[this.offlineDataTab()].singular);
+  readonly offlineDownloadNewLabel = computed(() => (
+    this.offlineDataBusy() === 'download' ? 'Downloading...' : `Download new ${OFFLINE_TAB_LABELS[this.offlineDataTab()].plural}`
+  ));
+  readonly offlineDeleteMessage = computed(() => {
+    const request = this.offlineDeleteRequest();
+    if (!request) {
+      return '';
+    }
+
+    const labels = OFFLINE_TAB_LABELS[request.tab];
+    const noun = request.ids.length === 1 ? labels.singular : labels.plural;
+    const extra = request.tab === 'categories' ? ' Their products are removed from offline data as well.' : '';
+    return `Remove ${request.ids.length} ${noun} from offline data?${extra} You can download them again later. Items already saved in offline orders are not affected.`;
+  });
+  readonly offlineBulkActions: GomTableBulkAction[] = [
+    { actionKey: 'update', label: 'Update selected', icon: 'ri-refresh-line', variant: 'secondary' },
+    { actionKey: 'delete', label: 'Delete selected', icon: 'ri-delete-bin-line', variant: 'danger' },
+  ];
+  private readonly offlineStatusColumn: GomTableColumn = {
+    key: 'status',
+    header: 'Status',
+    width: '130px',
+    chipTone: (value) => (value === 'Downloaded' ? 'success' : 'warning'),
+  };
+  private readonly offlineUpdatedColumn: GomTableColumn = {
+    key: 'updatedAt',
+    header: 'Last updated',
+    width: '170px',
+    format: formatOfflineDate,
+  };
+  private readonly offlineActionsColumn: GomTableColumn = {
+    key: 'actions',
+    header: 'Actions',
+    width: '210px',
+    actionButtons: [
+      {
+        actionKey: 'update',
+        label: () => 'Update',
+        icon: 'ri-refresh-line',
+        variant: 'secondary',
+        disabled: (row) => row['updateLocked'] === true,
+        disabledTooltip: (row) => String(row['lockReason'] || ''),
+      },
+      {
+        actionKey: 'delete',
+        label: () => 'Delete',
+        icon: 'ri-delete-bin-line',
+        variant: 'danger',
+        disabled: (row) => row['deleteLocked'] === true,
+        disabledTooltip: (row) => String(row['lockReason'] || ''),
+      },
+    ],
+  };
+  private readonly offlineCategoryColumns: GomTableColumn[] = [
+    { key: 'name', header: 'Category', sortable: true },
+    { key: 'productCount', header: 'Products', width: '100px', cellAlign: 'right', headerAlign: 'right', sortable: true },
+    this.offlineUpdatedColumn,
+    this.offlineStatusColumn,
+    this.offlineActionsColumn,
+  ];
+  private readonly offlineProductColumns: GomTableColumn[] = [
+    { key: 'name', header: 'Product', sortable: true },
+    { key: 'categories', header: 'Category' },
+    { key: 'variantCount', header: 'Variants', width: '90px', cellAlign: 'right', headerAlign: 'right', sortable: true },
+    { key: 'price', header: 'Price', width: '130px', cellAlign: 'right', headerAlign: 'right' },
+    { key: 'stock', header: 'Stock', width: '90px', cellAlign: 'right', headerAlign: 'right' },
+    this.offlineUpdatedColumn,
+    this.offlineStatusColumn,
+    this.offlineActionsColumn,
+  ];
+  private readonly offlineCustomerColumns: GomTableColumn[] = [
+    { key: 'name', header: 'Customer', sortable: true },
+    { key: 'phone', header: 'Phone', width: '140px' },
+    { key: 'email', header: 'Email' },
+    this.offlineUpdatedColumn,
+    this.offlineStatusColumn,
+    this.offlineActionsColumn,
+  ];
 
   // Admin in-app notifications
   readonly notifPanelOpen = signal(false);
@@ -174,6 +440,7 @@ export class GomShellComponent implements OnInit, OnDestroy {
     'Product Setup': true,
     'Order Management': true,
     'Customers': true,
+    'Vendor Management': true,
     'Delivery Partners': true,
     'Reports': true,
     'Account Management': true,
@@ -206,7 +473,7 @@ export class GomShellComponent implements OnInit, OnDestroy {
 
   readonly sections = computed<Array<NavItem['section']>>(() => {
     const visibleItems = this.groupedNavItems();
-    const orderedSections: Array<NavItem['section']> = ['Master Setup', 'Marketplace', 'Product Setup', 'Order Management', 'Customers', 'Delivery Partners', 'Reports', 'Account Management', 'Admin App', 'Web App', 'Settings', 'Notifications'];
+    const orderedSections: Array<NavItem['section']> = ['Master Setup', 'Marketplace', 'Product Setup', 'Order Management', 'Customers', 'Vendor Management', 'Delivery Partners', 'Reports', 'Account Management', 'Admin App', 'Web App', 'Settings', 'Notifications'];
     return orderedSections.filter((section) => visibleItems.some((item) => item.section === section));
   });
 
@@ -283,6 +550,7 @@ export class GomShellComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loadTenantApplicationName();
+    void this.offlineQueue.refreshSummary();
 
     this.router.events
       .pipe(filter((event): event is NavigationEnd => event instanceof NavigationEnd))
@@ -494,6 +762,10 @@ export class GomShellComponent implements OnInit, OnDestroy {
       return 'app.navigation.customerManagement';
     }
 
+    if (section === 'Vendor Management') {
+      return 'app.navigation.vendorManagement';
+    }
+
     if (section === 'Delivery Partners') {
       return 'app.navigation.deliveryPartners';
     }
@@ -688,17 +960,448 @@ export class GomShellComponent implements OnInit, OnDestroy {
   }
 
   openCatalogSyncModal(): void {
+    this.offlineDataTab.set('categories');
     this.catalogSyncModalOpen.set(true);
+    void this.loadOfflineOverview();
   }
 
   closeCatalogSyncModal(): void {
-    if (!this.catalogRefreshing()) {
+    if (!this.catalogRefreshing() && !this.offlineDataBusy()) {
       this.catalogSyncModalOpen.set(false);
+      this.offlineDeleteRequest.set(null);
     }
   }
 
-  async resyncCatalog(): Promise<void> {
-    await this.catalogCache.refreshActiveCatalog();
+  setOfflineDataTab(tab: string | number): void {
+    if (tab === 'categories' || tab === 'products' || tab === 'customers') {
+      this.offlineDataTab.set(tab);
+    }
+  }
+
+  onOfflineDataRowAction(event: { actionKey: string; row: GomTableRow }): void {
+    this.handleOfflineDataAction(event.actionKey, [event.row]);
+  }
+
+  onOfflineDataBulkAction(event: GomTableBulkActionEvent): void {
+    this.handleOfflineDataAction(event.actionKey, event.selectedRows);
+  }
+
+  async downloadAllNewOfflineData(): Promise<void> {
+    await this.runBulkOfflineAction('download-all', (scope) => this.offlineCatalogManager.downloadAllNew(scope));
+  }
+
+  async updateAllOfflineData(): Promise<void> {
+    await this.runBulkOfflineAction('update-all', (scope) => this.offlineCatalogManager.updateAllStored(scope));
+  }
+
+  requestRedownload(): void {
+    if (!this.offlineDataBusy() && !this.catalogRefreshing()) {
+      this.offlineRedownloadConfirmOpen.set(true);
+    }
+  }
+
+  cancelRedownload(): void {
+    this.offlineRedownloadConfirmOpen.set(false);
+  }
+
+  async confirmRedownload(): Promise<void> {
+    this.offlineRedownloadConfirmOpen.set(false);
+    this.offlineDataBusy.set('redownload');
+    try {
+      const downloaded = await this.catalogCache.refreshActiveCatalog();
+      if (downloaded) {
+        this.toast.success('All offline data was downloaded again.');
+      } else {
+        this.toast.warning('Offline data was not downloaded. Your previous data is kept.');
+      }
+    } finally {
+      this.offlineDataBusy.set(null);
+    }
+
+    await this.loadOfflineOverview();
+  }
+
+  private async runBulkOfflineAction(
+    action: 'download-all' | 'update-all',
+    task: (scope: CreateOrderCatalogScope) => Promise<OfflineBulkResult>,
+  ): Promise<void> {
+    const scope = this.catalogCache.activeScope();
+    if (!scope) {
+      this.toast.warning('Offline data is not ready yet. Try again in a moment.');
+      return;
+    }
+    if (this.offlineDataBusy() || this.catalogRefreshing()) {
+      return;
+    }
+
+    this.offlineDataBusy.set(action);
+    try {
+      this.reportBulkOfflineResult(action, await task(scope));
+    } catch {
+      this.toast.error(action === 'download-all'
+        ? 'Could not download new data. Check your connection and try again.'
+        : 'Could not update offline data. Check your connection and try again.');
+    } finally {
+      this.offlineDataBusy.set(null);
+    }
+
+    await this.loadOfflineOverview();
+  }
+
+  private reportBulkOfflineResult(action: 'download-all' | 'update-all', result: OfflineBulkResult): void {
+    const changed = result.categories + result.products + result.customers;
+    const isDownload = action === 'download-all';
+    if (changed === 0 && result.failed === 0) {
+      this.toast.info(isDownload ? 'No new data found. Your offline data is up to date.' : 'Nothing to update.');
+      return;
+    }
+    if (changed === 0) {
+      this.toast.error(isDownload
+        ? 'Could not download new data. Check your connection and try again.'
+        : 'Could not update offline data. Check your connection and try again.');
+      return;
+    }
+
+    const parts = [
+      result.categories ? this.countLabel('categories', result.categories) : '',
+      result.products ? this.countLabel('products', result.products) : '',
+      result.customers ? this.countLabel('customers', result.customers) : '',
+    ].filter(Boolean);
+    const issues = [
+      result.failed ? `${result.failed} could not be ${isDownload ? 'downloaded' : 'updated'}.` : '',
+      result.imagesFailed ? `${result.imagesFailed} image(s) could not be downloaded.` : '',
+    ].filter(Boolean);
+    const message = `${isDownload ? 'Downloaded' : 'Updated'} ${parts.join(', ')}.${issues.length ? ` ${issues.join(' ')}` : ''}`;
+
+    if (issues.length) {
+      this.toast.warning(message);
+      return;
+    }
+
+    this.toast.success(message);
+  }
+
+  async downloadNewOfflineData(): Promise<void> {
+    const scope = this.catalogCache.activeScope();
+    if (!scope) {
+      this.toast.warning('Offline data is not ready yet. Try again in a moment.');
+      return;
+    }
+    if (this.offlineDataBusy() || this.catalogRefreshing()) {
+      return;
+    }
+
+    const tab = this.offlineDataTab();
+    this.offlineDataBusy.set('download');
+    try {
+      const result = tab === 'categories'
+        ? await this.offlineCatalogManager.downloadNewCategories(scope)
+        : tab === 'products'
+          ? await this.offlineCatalogManager.downloadNewProducts(scope)
+          : await this.offlineCatalogManager.downloadNewCustomers(scope);
+      this.reportOfflineDownloadNew(tab, result);
+    } catch {
+      this.toast.error(`Could not check for new ${OFFLINE_TAB_LABELS[tab].plural}. Check your connection and try again.`);
+    } finally {
+      this.offlineDataBusy.set(null);
+    }
+
+    await this.loadOfflineOverview();
+  }
+
+  private reportOfflineDownloadNew(tab: OfflineDataTab, result: OfflineChangeResult): void {
+    const plural = OFFLINE_TAB_LABELS[tab].plural;
+    if (result.changed === 0 && result.failed === 0) {
+      this.toast.info(`No new ${plural} found. Your offline data is up to date.`);
+      return;
+    }
+    if (result.changed === 0) {
+      this.toast.error(`Could not download the new ${plural}. Check your connection and try again.`);
+      return;
+    }
+
+    const parts = [`Downloaded ${this.countLabel(tab, result.changed)}.`];
+    if (result.failed > 0) {
+      parts.push(`${result.failed} could not be downloaded.`);
+    }
+    if (result.imagesFailed > 0) {
+      parts.push(`${result.imagesFailed} image(s) could not be downloaded.`);
+    }
+
+    if (result.failed > 0 || result.imagesFailed > 0) {
+      this.toast.warning(parts.join(' '));
+      return;
+    }
+
+    this.toast.success(parts.join(' '));
+  }
+
+  cancelOfflineDelete(): void {
+    if (!this.offlineDataBusy()) {
+      this.offlineDeleteRequest.set(null);
+    }
+  }
+
+  async confirmOfflineDelete(): Promise<void> {
+    const request = this.offlineDeleteRequest();
+    const scope = this.catalogCache.activeScope();
+    if (!request || !scope) {
+      this.offlineDeleteRequest.set(null);
+      return;
+    }
+
+    this.offlineDataBusy.set('delete');
+    try {
+      const result = request.tab === 'categories'
+        ? await this.offlineCatalogManager.deleteCategories(scope, request.ids)
+        : request.tab === 'products'
+          ? await this.offlineCatalogManager.deleteProducts(scope, request.ids)
+          : await this.offlineCatalogManager.deleteCustomers(scope, request.ids);
+      this.toast.success(`Removed ${this.countLabel(request.tab, result.changed)} from offline data.`);
+    } catch {
+      this.toast.error('Failed to remove the selected items from offline data.');
+    } finally {
+      this.offlineDataBusy.set(null);
+      this.offlineDeleteRequest.set(null);
+    }
+
+    await this.loadOfflineOverview();
+  }
+
+  private handleOfflineDataAction(actionKey: string, rows: GomTableRow[]): void {
+    if (this.offlineDataBusy() || this.catalogRefreshing()) {
+      return;
+    }
+
+    const tab = this.offlineDataTab();
+    if (actionKey === 'update') {
+      const ids = rows.filter((row) => row['updateLocked'] !== true).map((row) => String(row['_id']));
+      if (ids.length) {
+        void this.updateOfflineData(tab, ids);
+      }
+      return;
+    }
+
+    if (actionKey === 'delete') {
+      const eligible = rows.filter((row) => row['deleteLocked'] !== true);
+      const skipped = rows.length - eligible.length;
+      if (skipped > 0) {
+        this.toast.warning(`${skipped} item(s) skipped because they are in the current cart or order.`);
+      }
+      if (eligible.length) {
+        this.offlineDeleteRequest.set({ tab, ids: eligible.map((row) => String(row['_id'])) });
+      }
+    }
+  }
+
+  private async updateOfflineData(tab: OfflineDataTab, ids: string[]): Promise<void> {
+    const scope = this.catalogCache.activeScope();
+    if (!scope) {
+      this.toast.warning('Offline data is not ready yet. Try again in a moment.');
+      return;
+    }
+
+    this.offlineDataBusy.set('update');
+    try {
+      const result: OfflineChangeResult = tab === 'categories'
+        ? await this.offlineCatalogManager.updateCategories(scope, ids)
+        : tab === 'products'
+          ? await this.offlineCatalogManager.updateProducts(scope, ids)
+          : await this.offlineCatalogManager.updateCustomers(scope, ids);
+      this.reportOfflineDataUpdate(tab, result);
+    } catch {
+      this.toast.error('Failed to update the selected items.');
+    } finally {
+      this.offlineDataBusy.set(null);
+    }
+
+    await this.loadOfflineOverview();
+  }
+
+  private reportOfflineDataUpdate(tab: OfflineDataTab, result: OfflineChangeResult): void {
+    if (result.changed === 0) {
+      this.toast.error('Could not update the selected items. Check your connection and try again.');
+      return;
+    }
+
+    const parts = [`Updated ${this.countLabel(tab, result.changed)}.`];
+    if (result.failed > 0) {
+      parts.push(`${result.failed} could not be updated.`);
+    }
+    if (result.imagesFailed > 0) {
+      parts.push(`${result.imagesFailed} image(s) could not be downloaded.`);
+    }
+
+    if (result.failed > 0 || result.imagesFailed > 0) {
+      this.toast.warning(parts.join(' '));
+      return;
+    }
+
+    this.toast.success(parts.join(' '));
+  }
+
+  private countLabel(tab: OfflineDataTab, count: number): string {
+    const labels = OFFLINE_TAB_LABELS[tab];
+    return `${count} ${count === 1 ? labels.singular : labels.plural}`;
+  }
+
+  private async loadOfflineOverview(): Promise<void> {
+    const scope = this.catalogCache.activeScope();
+    if (!scope) {
+      this.offlineOverview.set(null);
+      return;
+    }
+
+    this.offlineOverviewLoading.set(true);
+    try {
+      this.offlineOverview.set(await this.offlineCatalogManager.loadOverview(scope));
+    } finally {
+      this.offlineOverviewLoading.set(false);
+    }
+  }
+
+  onOfflineToggleClick(): void {
+    if (this.catalogRefreshing() || this.offlineSyncing()) {
+      return;
+    }
+
+    if (this.isOffline()) {
+      void this.openOfflineSyncModal();
+      return;
+    }
+
+    this.openCatalogSyncModal();
+  }
+
+  async downloadAndGoOffline(): Promise<void> {
+    this.catalogSyncModalOpen.set(false);
+    const downloaded = await this.catalogCache.refreshActiveCatalog();
+    if (!downloaded) {
+      this.toast.warning('Offline data was not downloaded. You are still online.');
+      return;
+    }
+
+    this.offlineMode.goOffline();
+    this.toast.success('Offline data downloaded. You are now offline.');
+  }
+
+  goOfflineWithoutDownload(): void {
+    this.catalogSyncModalOpen.set(false);
+    this.offlineMode.goOffline();
+    this.toast.success('You are now offline using the last downloaded data.');
+  }
+
+  async openOfflineSyncModal(): Promise<void> {
+    await this.loadOfflineQueueItems();
+    this.offlineSyncModalOpen.set(true);
+  }
+
+  closeOfflineSyncModal(): void {
+    this.offlineSyncModalOpen.set(false);
+  }
+
+  goOnlineWithoutSync(): void {
+    this.offlineSyncModalOpen.set(false);
+    this.offlineMode.goOnline();
+    this.toast.success(this.i18n.instant('offlineSync.onlineWithoutSync'));
+  }
+
+  async onOfflineQueueRowAction(event: { actionKey: string; row: GomTableRow }): Promise<void> {
+    if (event.actionKey !== 'discard') {
+      return;
+    }
+
+    const item = this.offlineQueueItems().find((row) => row.id === event.row['_id']);
+    if (!item || item.status !== 'FAILED') {
+      return;
+    }
+
+    await this.offlineQueue.remove(item.id);
+    await this.loadOfflineQueueItems();
+  }
+
+  async syncOfflineData(): Promise<void> {
+    this.offlineSyncModalOpen.set(false);
+    const wasOffline = this.isOffline();
+    this.offlineMode.goOnline();
+    if (this.offlineQueueSummary().total === 0) {
+      this.toast.success('You are back online.');
+      return;
+    }
+
+    const result = await this.offlineSync.syncAll();
+    if (result.stoppedOffline && wasOffline) {
+      this.offlineMode.goOffline();
+    }
+    this.reportOfflineSyncResult(result);
+  }
+
+  private toOfflineQueueRow(item: OfflineQueueItem): GomTableRow {
+    const row: GomTableRow = {
+      _id: item.id,
+      createdAt: item.createdAt,
+      status: item.status === 'FAILED' ? 'Failed' : 'Pending',
+      lastError: item.lastError || '',
+    };
+
+    switch (item.type) {
+      case 'CUSTOMER':
+        return {
+          ...row,
+          typeLabel: 'Customer',
+          reference: '-',
+          customer: `${item.payload.name} · ${item.payload.phone}`,
+          itemCount: '-',
+          total: null,
+        };
+      case 'HOLD':
+      case 'ORDER': {
+        const { customer, draft, localOrderNo, snapshot } = item.payload;
+        return {
+          ...row,
+          typeLabel: item.type === 'ORDER' ? 'Order' : 'Hold',
+          reference: localOrderNo,
+          customer: customer.phone ? `${customer.name} · ${customer.phone}` : customer.name,
+          itemCount: draft.items.length,
+          total: snapshot.grandTotal,
+        };
+      }
+      case 'HOLD_DELETE':
+        return {
+          ...row,
+          typeLabel: 'Hold deletion',
+          reference: item.payload.orderNo || item.payload.orderId,
+          customer: '-',
+          itemCount: '-',
+          total: null,
+        };
+    }
+  }
+
+  private async loadOfflineQueueItems(): Promise<void> {
+    this.offlineQueueItems.set(await this.offlineQueue.list());
+  }
+
+  private reportOfflineSyncResult(result: OfflineSyncResult): void {
+    if (result.stoppedOffline) {
+      this.toast.warning('No connection. Offline data is kept and will sync when you go online.');
+      return;
+    }
+
+    const parts = [
+      result.customers ? `${result.customers} customer(s)` : '',
+      result.holds ? `${result.holds} hold(s)` : '',
+      result.orders ? `${result.orders} order(s)` : '',
+      result.holdDeletes ? `${result.holdDeletes} hold deletion(s)` : '',
+    ].filter(Boolean);
+    const synced = parts.length ? `Synced ${parts.join(', ')}.` : 'Nothing was synced.';
+
+    if (result.failed > 0) {
+      this.toast.warning(`${synced} ${result.failed} item(s) failed. Open the sync badge to review them.`, 'Sync finished with errors', 6000);
+      return;
+    }
+
+    this.toast.success(synced, 'Offline data synced');
   }
 
   formatCatalogLastUpdated(): string {
@@ -717,8 +1420,25 @@ export class GomShellComponent implements OnInit, OnDestroy {
     }
   }
 
+  formatCatalogImageStats(): string {
+    const stats = this.catalogImageStats();
+    if (!stats || stats.count === 0) {
+      return 'None';
+    }
+
+    const megabytes = stats.bytes / (1024 * 1024);
+    const size = megabytes >= 1 ? `${megabytes.toFixed(1)} MB` : `${Math.max(1, Math.round(stats.bytes / 1024))} KB`;
+    return `${stats.count} (${size})`;
+  }
+
   async confirmClearLocalCatalog(): Promise<void> {
     if (this.clearingLocalCatalog()) {
+      return;
+    }
+
+    if (this.isOffline()) {
+      this.clearLocalCatalogConfirmOpen.set(false);
+      this.toast.warning('Go online before clearing local storage.');
       return;
     }
 
@@ -729,7 +1449,6 @@ export class GomShellComponent implements OnInit, OnDestroy {
       const tenantId = String(config?.tenantId || this.currentSession()?.tenantId || '').trim();
       const storeSlug = String(
         config?.storefrontConfig?.storeSlug
-        || config?.storefrontShare?.storeSlug
         || config?.tenantId
         || '',
       ).trim().toLowerCase();

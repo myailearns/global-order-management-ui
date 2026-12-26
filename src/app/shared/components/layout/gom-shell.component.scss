@@ -61,6 +61,14 @@
 .gom-shell__topbar-search {
   width: min(34rem, 100%);
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.gom-shell__topbar-search gom-lib-input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .gom-shell__topbar-start {
@@ -335,7 +343,46 @@
 .gom-shell__catalog-sync-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: theme.get-gap(xs);
+}
+
+.gom-shell__offline-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: theme.get-gap(xs);
+}
+
+.gom-shell__offline-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: theme.get-gap(xs);
+}
+
+.gom-shell__offline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: theme.get-gap(xxs);
+  @include theme.typography-body;
+  color: theme.get-text(hint);
+  white-space: nowrap;
+}
+
+.gom-shell__offline-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: theme.get-gap(xxs);
+  padding: 0.2rem 0.55rem;
+  border: theme.get-border-size(thin) solid theme.get-border(standard);
+  border-radius: 999px;
+  background: theme.get-background(secondary);
+  color: theme.get-text(primary);
+  cursor: pointer;
+
+  &--failed {
+    border-color: var(--color-danger);
+    color: theme.get-text(danger);
+  }
 }
 
 .gom-shell__subscription-modal {

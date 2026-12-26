@@ -1,0 +1,154 @@
+<section class="settings-page">
+  <header class="settings-page__header">
+    <gom-page-heading navRoute="/settings/sku-configs"></gom-page-heading>
+    <p>{{ 'skuSettings.description' | translate }}</p>
+  </header>
+
+  @if (errorMessage()) {
+    <div class="settings-page__error" role="alert">{{ errorMessage() }}</div>
+  }
+
+  @if (loading()) {
+    <gom-lib-card>
+      <div class="settings-page__loading">
+        <i class="ri-loader-4-line settings-page__spinner" aria-hidden="true"></i>
+        {{ 'skuSettings.messages.loading' | translate }}
+      </div>
+    </gom-lib-card>
+  } @else {
+    <form class="settings-form" [formGroup]="form" (ngSubmit)="save()">
+      <gom-lib-card>
+        <section class="settings-section">
+          <div class="settings-section__header">
+            <div>
+              <h2>{{ 'skuSettings.automatic.title' | translate }}</h2>
+              <p>{{ 'skuSettings.automatic.description' | translate }}</p>
+            </div>
+            <div class="radio-group" role="radiogroup" aria-label="Automatic SKU generation">
+              <label class="radio-option" [class.radio-option--selected]="form.controls.autoGenerateSku.value">
+                <input type="radio" name="autoGenerateSku" [checked]="form.controls.autoGenerateSku.value" (change)="setAutomatic(true)" />
+                {{ 'common.yes' | translate }}
+              </label>
+              <label class="radio-option" [class.radio-option--selected]="!form.controls.autoGenerateSku.value">
+                <input type="radio" name="autoGenerateSku" [checked]="!form.controls.autoGenerateSku.value" (change)="setAutomatic(false)" />
+                {{ 'common.no' | translate }}
+              </label>
+            </div>
+          </div>
+        </section>
+      </gom-lib-card>
+
+      <gom-lib-card>
+        <section class="settings-section">
+          <div>
+            <h2>{{ 'skuSettings.source.title' | translate }}</h2>
+            <p>{{ 'skuSettings.source.description' | translate }}</p>
+          </div>
+          <div class="radio-group radio-group--cards" role="radiogroup" aria-label="SKU source">
+            <label class="radio-option radio-option--card" [class.radio-option--selected]="form.controls.source.value === 'AUTO'">
+              <input type="radio" name="skuSource" [checked]="form.controls.source.value === 'AUTO'" (change)="setSource('AUTO')" />
+              <span><strong>{{ 'skuSettings.source.auto' | translate }}</strong><small>{{ 'skuSettings.source.autoHint' | translate }}</small></span>
+            </label>
+            <label class="radio-option radio-option--card" [class.radio-option--selected]="form.controls.source.value === 'MANUAL'">
+              <input type="radio" name="skuSource" [checked]="form.controls.source.value === 'MANUAL'" (change)="setSource('MANUAL')" />
+              <span><strong>{{ 'skuSettings.source.manual' | translate }}</strong><small>{{ 'skuSettings.source.manualHint' | translate }}</small></span>
+            </label>
+          </div>
+        </section>
+      </gom-lib-card>
+
+      @if (isAutomatic()) {
+        <gom-lib-card>
+          <section class="settings-section">
+            <div><h2>{{ 'skuSettings.pattern.title' | translate }}</h2><p>{{ 'skuSettings.pattern.description' | translate }}</p></div>
+            <div class="settings-grid settings-grid--two">
+              <gom-lib-input label="Prefix" [formControl]="form.controls.prefix" placeholder="SKU"></gom-lib-input>
+              <gom-lib-input label="Separator" [formControl]="form.controls.separator" placeholder="-" [required]="true"></gom-lib-input>
+            </div>
+          </section>
+        </gom-lib-card>
+
+        <gom-lib-card>
+          <section class="settings-section">
+            <div><h2>{{ 'skuSettings.names.title' | translate }}</h2><p>{{ 'skuSettings.names.description' | translate }}</p></div>
+            <div class="settings-grid settings-grid--two">
+              <div class="settings-control-card">
+                <gom-lib-select label="Group name" [options]="textModes" [formControl]="form.controls.groupNameMode"></gom-lib-select>
+                @if (form.controls.groupNameMode.value === 'SHORT') {
+                  <gom-lib-input label="Group characters" type="number" min="1" max="20" [formControl]="form.controls.groupNameLength"></gom-lib-input>
+                }
+              </div>
+              <div class="settings-control-card">
+                <gom-lib-select label="Variant name" [options]="textModes" [formControl]="form.controls.variantNameMode"></gom-lib-select>
+                @if (form.controls.variantNameMode.value === 'SHORT') {
+                  <gom-lib-input label="Variant characters" type="number" min="1" max="20" [formControl]="form.controls.variantNameLength"></gom-lib-input>
+                }
+              </div>
+            </div>
+          </section>
+        </gom-lib-card>
+
+        <gom-lib-card>
+          <section class="settings-section">
+            <div class="settings-section__header">
+              <div><h2>{{ 'skuSettings.attributes.title' | translate }}</h2><p>{{ 'skuSettings.attributes.description' | translate }}</p></div>
+              <gom-lib-button type="button" variant="secondary" [disabled]="!canEdit()" (buttonClick)="addAttribute()"><i class="ri-add-line"></i> Add Attribute</gom-lib-button>
+            </div>
+            @for (attribute of attributeForms.controls; track $index) {
+              <div class="attribute-rule">
+                <gom-lib-select label="Attribute" [options]="attributeKeys()" [formControl]="attribute.controls.key"></gom-lib-select>
+                <gom-lib-select label="Include" [options]="attributeDisplays" [formControl]="attribute.controls.display"></gom-lib-select>
+                @if (attribute.controls.display.value !== 'VALUE') {
+                  <gom-lib-input label="Name characters" type="number" min="1" max="20" [formControl]="attribute.controls.nameLength"></gom-lib-input>
+                }
+                @if (attribute.controls.display.value !== 'NAME') {
+                  <gom-lib-input label="Value characters" type="number" min="1" max="20" [formControl]="attribute.controls.valueLength"></gom-lib-input>
+                }
+                <gom-lib-button type="button" variant="ghost" size="compact-icon" aria-label="Remove attribute" (buttonClick)="removeAttribute($index)">
+                  <i class="ri-delete-bin-line"></i>
+                </gom-lib-button>
+              </div>
+            } @empty {
+              <p class="settings-section__empty">{{ 'skuSettings.attributes.empty' | translate }}</p>
+            }
+          </section>
+        </gom-lib-card>
+
+        <gom-lib-card>
+          <section class="settings-section">
+            <div><h2>{{ 'skuSettings.measured.title' | translate }}</h2><p>{{ 'skuSettings.measured.description' | translate }}</p></div>
+            <gom-lib-select
+              label="Measured quantity"
+              [options]="[{ label: 'Include quantity and unit', value: 'INCLUDE' }, { label: 'Do not include', value: 'NONE' }]"
+              [formControl]="form.controls.measuredComponent"
+            ></gom-lib-select>
+          </section>
+        </gom-lib-card>
+
+        <gom-lib-card>
+          <section class="settings-section">
+            <div><h2>{{ 'skuSettings.sequence.title' | translate }}</h2><p>{{ 'skuSettings.sequence.description' | translate }}</p></div>
+            <div class="settings-grid settings-grid--two">
+              <gom-lib-input label="Starting number" [formControl]="form.controls.sequenceStart" inputmode="numeric" [disabled]="sequenceStarted()"></gom-lib-input>
+              <gom-lib-input label="Number padding" type="number" min="1" max="12" [formControl]="form.controls.sequencePadding"></gom-lib-input>
+            </div>
+            @if (sequenceStarted()) {
+              <p class="settings-section__notice">{{ 'skuSettings.sequence.lockedHint' | translate }}</p>
+            }
+          </section>
+        </gom-lib-card>
+
+        <gom-lib-card class="sku-preview">
+          <div><span>{{ 'skuSettings.preview.title' | translate }}</span><strong>{{ previewSku() }}</strong></div>
+        </gom-lib-card>
+      }
+
+      <div class="settings-page__actions">
+        <gom-lib-button type="button" variant="secondary" [disabled]="saving() || !hasChanges()" (buttonClick)="cancel()">Cancel</gom-lib-button>
+        <gom-lib-button type="submit" variant="primary" [disabled]="saving() || !canEdit() || !hasChanges() || form.invalid">
+          {{ saving() ? 'Saving...' : 'Save' }}
+        </gom-lib-button>
+      </div>
+    </form>
+  }
+</section>

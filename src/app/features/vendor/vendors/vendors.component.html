@@ -1,0 +1,258 @@
+<section class="master-page">
+  <header class="master-page__header">
+    <gom-page-heading navRoute="/vendors/list"></gom-page-heading>
+    <gom-lib-button
+      type="button"
+      variant="secondary"
+      [size]="isMobileHeader() ? 'compact-icon' : 'default'"
+      (buttonClick)="openCreate()"
+      [gomDisableIfNoFeature]="'vendor.create'"
+      [disabled]="saving() || !canCreate()"
+      [attr.aria-label]="'app.vendors.actions.add' | translate"
+      [buttonTitle]="'app.vendors.actions.add' | translate"
+    >
+      <i class="ri-add-line" aria-hidden="true"></i>
+      @if (!isMobileHeader()) {
+        {{ 'app.vendors.actions.add' | translate }}
+      }
+    </gom-lib-button>
+  </header>
+
+  @if (errorMessage()) {
+    <div class="master-page__error" role="alert">{{ errorMessage() }}</div>
+  }
+
+  @if (canCreate()) {
+    <div class="quota-banner">
+      @if (createLimit() !== null) {
+        <p>{{ 'app.vendors.quota.limited' | translate: { used: totalVendors(), limit: createLimit(), remaining: createRemaining() } }}</p>
+      } @else {
+        <p>{{ 'app.vendors.quota.unlimited' | translate: { used: totalVendors() } }}</p>
+      }
+    </div>
+  }
+
+  <section class="summary-grid">
+    <button
+      type="button"
+      class="summary-card"
+      [class.summary-card--active]="isStatusFilterActive('ALL')"
+      (click)="applyStatusFilter('ALL')"
+    >
+      <p class="summary-card__label">{{ 'app.vendors.stats.total' | translate }}</p>
+      <h3>{{ stats().total }}</h3>
+    </button>
+    <button
+      type="button"
+      class="summary-card"
+      [class.summary-card--active]="isStatusFilterActive('ACTIVE')"
+      (click)="applyStatusFilter('ACTIVE')"
+    >
+      <p class="summary-card__label">{{ 'app.vendors.stats.active' | translate }}</p>
+      <h3>{{ stats().active }}</h3>
+    </button>
+    <button
+      type="button"
+      class="summary-card"
+      [class.summary-card--active]="isStatusFilterActive('INACTIVE')"
+      (click)="applyStatusFilter('INACTIVE')"
+    >
+      <p class="summary-card__label">{{ 'app.vendors.stats.inactive' | translate }}</p>
+      <h3>{{ stats().inactive }}</h3>
+    </button>
+  </section>
+
+  <article class="master-page__table-shell">
+    <gom-lib-table
+      [columns]="columns"
+      [rows]="rows()"
+      [loading]="loading()"
+      [dataMode]="tableDataMode()"
+      [totalItems]="totalVendors()"
+      [pageIndex]="pageIndex()"
+      [pageSize]="pageSize()"
+      [pageSizeOptions]="serverSidePagination() ? [50] : [10, 20, 50]"
+      [searchPlaceholder]="'app.vendors.searchPlaceholder' | translate"
+      [emptyMessage]="'app.vendors.empty' | translate"
+      [mobileCardView]="true"
+      (rowAction)="onRowAction($event)"
+      (queryChange)="onTableQueryChange($event)"
+    ></gom-lib-table>
+
+    @if (totalVendors() > 500 && !allVendorsLoaded()) {
+      <div class="pagination-controls">
+        <div class="pagination-controls__info">
+          {{ 'app.vendors.loadAllHint' | translate: { total: totalVendors() } }}
+        </div>
+        <div class="pagination-controls__actions">
+          <gom-lib-button
+            type="button"
+            variant="secondary"
+            [disabled]="loading()"
+            (buttonClick)="loadAllVendors()"
+          >
+            <i class="ri-download-2-line" aria-hidden="true"></i>
+            {{ 'app.vendors.actions.loadAll' | translate }}
+          </gom-lib-button>
+        </div>
+      </div>
+    }
+  </article>
+</section>
+
+<gom-lib-modal
+  [title]="(editingId() ? 'app.vendors.form.editTitle' : 'app.vendors.form.createTitle') | translate"
+  [(show)]="formOpen"
+  (closed)="closeForm()"
+  size="medium"
+>
+  <section class="form-grid" [formGroup]="form">
+    <gom-lib-input
+      [label]="'app.vendors.fields.name' | translate"
+      [required]="true"
+      type="text"
+      [placeholder]="'app.vendors.fields.namePlaceholder' | translate"
+      [formControl]="form.controls.name"
+      [error]="form.controls.name.touched && form.controls.name.invalid ? ('app.vendors.validation.name' | translate) : ''"
+    ></gom-lib-input>
+    <gom-lib-input
+      [label]="'app.vendors.fields.phone' | translate"
+      [required]="true"
+      type="text"
+      inputmode="numeric"
+      [placeholder]="'app.vendors.fields.phonePlaceholder' | translate"
+      [formControl]="form.controls.phone"
+      [error]="form.controls.phone.touched && form.controls.phone.invalid ? ('app.vendors.validation.phone' | translate) : ''"
+    ></gom-lib-input>
+    <gom-lib-input
+      [label]="'app.vendors.fields.contactPerson' | translate"
+      type="text"
+      [placeholder]="'app.vendors.fields.optional' | translate"
+      [formControl]="form.controls.contactPerson"
+    ></gom-lib-input>
+    <gom-lib-input
+      [label]="'app.vendors.fields.email' | translate"
+      type="email"
+      [placeholder]="'app.vendors.fields.optional' | translate"
+      [formControl]="form.controls.email"
+      [error]="form.controls.email.touched && form.controls.email.invalid ? ('app.vendors.validation.email' | translate) : ''"
+    ></gom-lib-input>
+    <gom-lib-input
+      [label]="'app.vendors.fields.gstNumber' | translate"
+      type="text"
+      [placeholder]="'app.vendors.fields.optional' | translate"
+      [formControl]="form.controls.gstNumber"
+    ></gom-lib-input>
+    <gom-lib-textarea
+      [label]="'app.vendors.fields.address' | translate"
+      [rows]="2"
+      [placeholder]="'app.vendors.fields.optional' | translate"
+      [formControl]="form.controls.address"
+    ></gom-lib-textarea>
+    <gom-lib-textarea
+      [label]="'app.vendors.fields.notes' | translate"
+      [rows]="3"
+      [placeholder]="'app.vendors.fields.optional' | translate"
+      [formControl]="form.controls.notes"
+    ></gom-lib-textarea>
+  </section>
+
+  <footer class="gom-modal__action-layout form-actions" gom-modal-actions>
+    <div class="gom-modal__action-layout-start"></div>
+    <div class="gom-modal__action-layout-end">
+      <gom-lib-button type="button" variant="secondary" (buttonClick)="closeForm()">
+        {{ 'app.vendors.actions.cancel' | translate }}
+      </gom-lib-button>
+      <gom-lib-button type="button" variant="primary" (buttonClick)="saveVendor()" [disabled]="isSaveDisabled()">
+        {{ (saving() ? 'app.vendors.actions.saving' : editingId() ? 'app.vendors.actions.update' : 'app.vendors.actions.create') | translate }}
+      </gom-lib-button>
+    </div>
+  </footer>
+</gom-lib-modal>
+
+<gom-lib-modal
+  [(show)]="detailOpen"
+  [title]="'app.vendors.detail.title' | translate: { name: selectedVendor()?.name || '' }"
+  size="large"
+  (closed)="closeDetails()"
+>
+  @if (detailLoading()) {
+    <p class="vendors-empty">{{ 'app.vendors.messages.loadingDetails' | translate }}</p>
+  } @else if (selectedVendor(); as vendor) {
+    <gom-lib-accordion
+      [title]="'app.vendors.detail.informationTitle' | translate"
+      [expanded]="vendorInformationExpanded()"
+      (expandedChange)="vendorInformationExpanded.set($event)"
+    >
+      <section class="vendor-detail-grid">
+        <div><strong>{{ 'app.vendors.fields.name' | translate }}:</strong> {{ vendor.name }}</div>
+        <div><strong>{{ 'app.vendors.fields.status' | translate }}:</strong> {{ vendor.status }}</div>
+        <div><strong>{{ 'app.vendors.fields.phone' | translate }}:</strong> {{ vendor.phone }}</div>
+        <div><strong>{{ 'app.vendors.fields.contactPerson' | translate }}:</strong> {{ vendor.contactPerson || '-' }}</div>
+        <div><strong>{{ 'app.vendors.fields.email' | translate }}:</strong> {{ vendor.email || '-' }}</div>
+        <div><strong>{{ 'app.vendors.fields.gstNumber' | translate }}:</strong> {{ vendor.gstNumber || '-' }}</div>
+        <div class="vendor-detail-grid__wide"><strong>{{ 'app.vendors.fields.address' | translate }}:</strong> {{ vendor.address || '-' }}</div>
+        <div class="vendor-detail-grid__wide"><strong>{{ 'app.vendors.fields.notes' | translate }}:</strong> {{ vendor.notes || '-' }}</div>
+      </section>
+    </gom-lib-accordion>
+
+    <section class="vendor-detail-section">
+      <h3>{{ 'app.vendors.detail.productsTitle' | translate }}</h3>
+      <gom-lib-table
+        [columns]="productColumns"
+        [rows]="productRows()"
+        [loading]="productLoading()"
+        [dataMode]="'client'"
+        [totalItems]="productRows().length"
+        [showPagination]="false"
+        [showSearch]="false"
+        [showFilterButton]="false"
+        [showClearFilterButton]="false"
+        [enableColumnSearch]="false"
+        [enableColumnVisibility]="false"
+        [showExport]="false"
+        [emptyMessage]="'app.vendors.detail.noProducts' | translate"
+        [mobileCardView]="true"
+      ></gom-lib-table>
+    </section>
+
+    <section class="vendor-detail-section">
+      <h3>{{ 'app.vendors.detail.historyTitle' | translate }}</h3>
+      <gom-lib-table
+        [columns]="historyColumns"
+        [rows]="historyRows()"
+        [loading]="historyLoading()"
+        [dataMode]="'server'"
+        [totalItems]="vendorHistoryTotal()"
+        [pageIndex]="vendorHistoryPageIndex()"
+        [pageSize]="vendorHistoryPageSize()"
+        [pageSizeOptions]="[25, 50]"
+        [searchPlaceholder]="'app.vendors.detail.historySearch' | translate"
+        [emptyMessage]="'app.vendors.detail.noHistory' | translate"
+        [mobileCardView]="true"
+        (queryChange)="onHistoryQueryChange($event)"
+      ></gom-lib-table>
+    </section>
+  }
+
+  <footer class="gom-modal__action-layout" gom-modal-actions>
+    <div class="gom-modal__action-layout-start"></div>
+    <div class="gom-modal__action-layout-end">
+      <gom-lib-button type="button" variant="primary" (buttonClick)="closeDetails()">
+        {{ 'app.vendors.actions.close' | translate }}
+      </gom-lib-button>
+    </div>
+  </footer>
+</gom-lib-modal>
+
+<gom-lib-confirmation-modal
+  [(show)]="actionConfirmOpen"
+  [title]="actionTitle()"
+  [message]="actionMessage()"
+  [confirmText]="actionButtonText()"
+  [cancelText]="'app.vendors.actions.cancel' | translate"
+  [confirmVariant]="actionVariant()"
+  [busy]="actionSaving()"
+  (confirmed)="confirmAction()"
+  (cancelled)="closeActionConfirm()"
+></gom-lib-confirmation-modal>

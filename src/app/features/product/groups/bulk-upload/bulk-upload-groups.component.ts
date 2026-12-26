@@ -99,6 +99,7 @@ export class BulkUploadGroupsComponent implements OnInit {
 
   private static readonly DRAFT_STORAGE_VERSION = 1;
   private static readonly DRAFT_SAVE_DEBOUNCE_MS = 600;
+  private static readonly MAX_VARIANTS_PER_BATCH = 10;
 
   private readonly groupsService = inject(GroupsService);
   private readonly variantsService = inject(VariantsService);
@@ -1095,35 +1096,27 @@ export class BulkUploadGroupsComponent implements OnInit {
       return;
     }
 
-    await firstValueFrom(this.variantsService.createVariants({
-      groupId: normalizedGroupId,
-      variants: variants.map((variant) => {
-        const payloadVariant: {
-          itemType: 'INDIVIDUAL' | 'PACK';
-          quantity: number;
-          unitId: string;
-          additionalPrice?: number;
-          pricingMode?: 'FORMULA' | 'OVERRIDE';
-          discountType?: 'PERCENT' | 'AMOUNT';
-          discountValue?: number;
-          reason?: string;
-        } = {
-          itemType: variant.itemType,
-          quantity: variant.quantity,
-          unitId: variant.unitId,
-          additionalPrice: variant.additionalPrice,
-          pricingMode: variant.discountValue > 0 ? 'OVERRIDE' : 'FORMULA',
-        };
+    const batches = this.chunkArray(variants, BulkUploadGroupsComponent.MAX_VARIANTS_PER_BATCH);
+    await this.processVariantBatchQueue(normalizedGroupId, batches, 0);
+  }
 
-        if (variant.discountValue > 0) {
-          payloadVariant.discountType = variant.discountType;
-          payloadVariant.discountValue = variant.discountValue;
-          payloadVariant.reason = `SKU:${variant.sku}`;
-        }
+  private async processVariantBatchQueue(groupId: string, batches: BulkRowVariantDraft[][], batchIndex: number): Promise<void> {
+    if (batchIndex >= batches.length) {
+      return;
+    }
 
-        return payloadVariant;
-      }),
-    }));
+    const batch = batches[batchIndex];
+    try {
+      await firstValueFrom(this.variantsService.createVariants({
+        groupId,
+        variants: batch.map((variant) => this.mapVariantDraftToPayload(variant)),
+      }));
+    } catch (error) {
+      this.toast.error(`Failed while creating variant batch ${batchIndex + 1}/${batches.length}. Please retry the remaining items.`);
+      throw error;
+    }
+
+    return this.processVariantBatchQueue(groupId, batches, batchIndex + 1);
   }
 
   private openRowDetailsForPublish(rowIndex: number): void {
@@ -1661,5 +1654,49 @@ export class BulkUploadGroupsComponent implements OnInit {
       sellingPrice: sellingFormula,
       anchorPrice: anchorFormula,
     };
+  }
+
+  private chunkArray<T>(items: T[], size: number): T[][] {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      chunks.push(items.slice(i, i + size));
+    }
+    return chunks;
+  }
+
+  private mapVariantDraftToPayload(variant: BulkRowVariantDraft): {
+    itemType: 'INDIVIDUAL' | 'PACK';
+    quantity: number;
+    unitId: string;
+    additionalPrice?: number;
+    pricingMode?: 'FORMULA' | 'OVERRIDE';
+    discountType?: 'PERCENT' | 'AMOUNT';
+    discountValue?: number;
+    reason?: string;
+  } {
+    const payloadVariant: {
+      itemType: 'INDIVIDUAL' | 'PACK';
+      quantity: number;
+      unitId: string;
+      additionalPrice?: number;
+      pricingMode?: 'FORMULA' | 'OVERRIDE';
+      discountType?: 'PERCENT' | 'AMOUNT';
+      discountValue?: number;
+      reason?: string;
+    } = {
+      itemType: variant.itemType,
+      quantity: variant.quantity,
+      unitId: variant.unitId,
+      additionalPrice: variant.additionalPrice,
+      pricingMode: variant.discountValue > 0 ? 'OVERRIDE' : 'FORMULA',
+    };
+
+    if (variant.discountValue > 0) {
+      payloadVariant.discountType = variant.discountType;
+      payloadVariant.discountValue = variant.discountValue;
+      payloadVariant.reason = `SKU:${variant.sku}`;
+    }
+
+    return payloadVariant;
   }
 }

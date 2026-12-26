@@ -157,7 +157,7 @@
           </p>
         </header>
         <gom-lib-table
-          [columns]="variantBreakdownColumns"
+          [columns]="variantBreakdownColumns()"
           [rows]="variantBreakdownRows()"
           [loading]="loading()"
           [dataMode]="'client'"
@@ -182,7 +182,7 @@
     </header>
 
     <gom-lib-table
-      [columns]="columns"
+      [columns]="columns()"
       [rows]="rows()"
       [loading]="loading()"
       [dataMode]="historyTableDataMode()"
@@ -227,6 +227,12 @@
       </header>
 
       <div class="stock-history-details__summary">
+        @if (vendorManagementEnabled()) {
+          <div>
+            <span class="stock-history-details__label">Vendor</span>
+            <strong>{{ detailEntry.vendor?.name || '-' }}</strong>
+          </div>
+        }
         <div>
           <span class="stock-history-details__label">Total Cost</span>
           <strong>{{ formatCurrency(detailEntry.costSummary?.totalCost || 0) }}</strong>
@@ -267,6 +273,18 @@
   size="medium"
 >
   <section class="form-grid">
+    @if (vendorManagementEnabled()) {
+      <gom-lib-select
+        [label]="'app.vendors.fields.vendor' | translate"
+        [required]="true"
+        [placeholder]="'app.vendors.fields.selectVendor' | translate"
+        [searchable]="true"
+        [options]="activeVendorOptions()"
+        [formControl]="addStockForm.controls.vendorId"
+        [error]="addStockForm.controls.vendorId.touched && !addStockForm.controls.vendorId.value ? ('app.vendors.validation.vendor' | translate) : ''"
+      ></gom-lib-select>
+    }
+
     @if (!isVariantTrackedGroup()) {
       <!-- Base Unit Input (Always Base Unit) -->
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
@@ -657,6 +675,18 @@
   size="medium"
 >
   <section class="form-grid">
+    @if (vendorManagementEnabled()) {
+      <gom-lib-select
+        [label]="'app.vendors.fields.vendor' | translate"
+        [required]="true"
+        [placeholder]="'app.vendors.fields.selectVendor' | translate"
+        [searchable]="true"
+        [options]="editVendorOptions()"
+        [formControl]="editStockForm.controls.vendorId"
+        [error]="editStockForm.controls.vendorId.touched && !editStockForm.controls.vendorId.value ? ('app.vendors.validation.vendor' | translate) : ''"
+      ></gom-lib-select>
+    }
+
     <gom-lib-input
       label="Quantity"
       type="number"

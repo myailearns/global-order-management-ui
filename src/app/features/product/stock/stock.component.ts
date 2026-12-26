@@ -2,7 +2,8 @@ import { CommonModule } from '@angular/common';
 import { Component, HostListener, computed, inject, OnInit, signal } from '@angular/core';
 import { FormBuilder, FormControl, FormRecord, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
-import { concatMap, forkJoin, from, Observable, switchMap, toArray } from 'rxjs';
+import { TranslateModule } from '@ngx-translate/core';
+import { concatMap, forkJoin, from, Observable, of, switchMap, toArray } from 'rxjs';
 
 import {
   FormControlsModule,
@@ -36,10 +37,12 @@ import {
 import { LocalDateTimePipe } from '../../../shared/pipes/local-date-time.pipe';
 import { DisableIfNoFeatureDirective } from '../../../shared/directives/disable-if-no-feature.directive';
 import { PageHeadingComponent } from '../../../shared/components/page-heading/page-heading.component';
+import { Vendor, VendorsService } from '../../vendor/vendors/vendors.service';
 
 interface StockHistoryRow extends GomTableRow {
   _id: string;
   movementType: string;
+  vendor: string;
   quantity: string;
   createdAt: string;
   rawEntry: StockHistoryEntry;
@@ -62,6 +65,7 @@ type PricingRecordForm = FormRecord<FormControl<number | null>>;
   imports: [
     CommonModule,
     ReactiveFormsModule,
+    TranslateModule,
     FormControlsModule,
     DisableIfNoFeatureDirective,
     GomButtonComponent,
@@ -80,12 +84,14 @@ export class StockComponent implements OnInit {
   private readonly toast = inject(GomAlertToastService);
   private readonly route = inject(ActivatedRoute);
   private readonly authSession = inject(AuthSessionService);
+  private readonly vendorsService = inject(VendorsService);
   readonly localDateTimePipe = new LocalDateTimePipe();
 
   readonly loading = signal(false);
   readonly canCreateStock = computed(() => this.authSession.hasFeature('stock.create'));
   readonly canUpdateStock = computed(() => this.authSession.hasFeature('stock.edit') || this.authSession.hasFeature('stock.update'));
   readonly canDeleteStock = computed(() => this.authSession.hasFeature('stock.delete'));
+  readonly vendorManagementEnabled = computed(() => this.authSession.hasFeature('vendor.list'));
   readonly stockCreateLimit = computed(() => this.authSession.getFeatureConfigNumber('stock.create', 'max_count'));
   readonly stockCreateUsed = signal(0);
   readonly stockCreateRemaining = computed(() => {
@@ -102,6 +108,7 @@ export class StockComponent implements OnInit {
 
   readonly groups = signal<Group[]>([]);
   readonly units = signal<Unit[]>([]);
+  readonly vendors = signal<Vendor[]>([]);
   readonly selectedGroupId = signal<string>('');
   readonly summary = signal<StockSummary | null>(null);
   readonly history = signal<StockHistoryEntry[]>([]);
@@ -204,6 +211,7 @@ export class StockComponent implements OnInit {
   ];
 
   readonly addStockForm = this.fb.group({
+    vendorId: [''],
     baseQuantity: [null as number | null, [Validators.min(0)]],
     baseUnit: [{ value: '', disabled: true }],
     subQuantity: [null as number | null, [Validators.min(0)]],
@@ -219,6 +227,7 @@ export class StockComponent implements OnInit {
   });
 
   readonly editStockForm = this.fb.group({
+    vendorId: [''],
     quantity: [null as number | null, [Validators.required]],
     unitId: ['', [Validators.required]],
     notes: [''],
@@ -243,8 +252,31 @@ export class StockComponent implements OnInit {
     this.groupVariants().map((v) => ({ value: v._id, label: v.name }))
   );
 
-  readonly columns: GomTableColumn<StockHistoryRow>[] = [
+  readonly activeVendorOptions = computed<GomSelectOption[]>(() =>
+    this.vendors()
+      .filter((vendor) => vendor.status === 'ACTIVE')
+      .map((vendor) => ({ value: vendor._id, label: vendor.name }))
+  );
+
+  readonly editVendorOptions = computed<GomSelectOption[]>(() => {
+    const options = [...this.activeVendorOptions()];
+    const currentVendor = this.history()
+      .find((entry) => entry._id === this.selectedHistoryEntryId())
+      ?.vendor;
+    if (currentVendor && !options.some((option) => option.value === currentVendor._id)) {
+      options.push({
+        value: currentVendor._id,
+        label: `${currentVendor.name} (${currentVendor.status === 'INACTIVE' ? 'Inactive' : 'Active'})`,
+      });
+    }
+    return options;
+  });
+
+  readonly columns = computed<GomTableColumn<StockHistoryRow>[]>(() => [
     { key: 'movementType', header: 'Type', sortable: true, filterable: true, width: '8rem' },
+    ...(this.vendorManagementEnabled()
+      ? [{ key: 'vendor', header: 'Vendor', sortable: true, filterable: true, width: '12rem' } as GomTableColumn<StockHistoryRow>]
+      : []),
     { key: 'quantity', header: 'Quantity', sortable: true, width: '12rem' },
     {
       key: 'createdAt',
@@ -263,13 +295,21 @@ export class StockComponent implements OnInit {
           variant: 'secondary',
           icon: () => 'ri-eye-line',
         },
+        {
+          label: () => 'Edit',
+          actionKey: 'edit',
+          variant: 'secondary',
+          icon: () => 'ri-edit-line',
+          disabled: () => !this.canUpdateStock(),
+        },
       ],
     },
-  ];
+  ]);
 
   readonly variantBreakdownRows = computed<GomTableRow[]>(() =>
     this.variantStockInfo().map((item) => ({
       variantName: item.variantName,
+      vendor: item.vendor?.name || '–',
       unit: item.unit?.symbol || '–',
       onHand: Number(item.onHand || 0),
       reserved: Number(item.reserved || 0),
@@ -277,8 +317,11 @@ export class StockComponent implements OnInit {
     }))
   );
 
-  readonly variantBreakdownColumns: GomTableColumn<GomTableRow>[] = [
+  readonly variantBreakdownColumns = computed<GomTableColumn<GomTableRow>[]>(() => [
     { key: 'variantName', header: 'Variant', width: '18rem', sortable: true },
+    ...(this.vendorManagementEnabled()
+      ? [{ key: 'vendor', header: 'Vendor', width: '14rem', sortable: true, filterable: true } as GomTableColumn<GomTableRow>]
+      : []),
     {
       key: 'unit',
       header: 'Unit',
@@ -307,7 +350,7 @@ export class StockComponent implements OnInit {
       format: (value) => String(Number(value || 0)),
       cellClass: (_, row) => Number((row as Record<string, unknown>)['available'] || 0) > 0 ? 'stock-breakdown__available--positive' : 'stock-breakdown__available--negative',
     },
-  ];
+  ]);
 
   readonly groupOptions = computed<GomSelectOption[]>(() =>
     this.groups().map((item) => ({
@@ -342,6 +385,7 @@ export class StockComponent implements OnInit {
       return {
         _id: item._id,
         movementType: item.movementType,
+        vendor: item.vendor?.name || '-',
         quantity: this.formatHistoryQuantity(item),
         createdAt: this.localDateTimePipe.transform(item.createdAt),
         rawEntry: item,
@@ -373,13 +417,28 @@ export class StockComponent implements OnInit {
     forkJoin({
       groups: this.stockService.listGroups(),
       units: this.stockService.listUnits(),
+      vendors: this.authSession.hasFeature('vendor.list')
+        ? this.vendorsService.list({ page: 1, limit: 5000, status: 'ACTIVE' })
+        : of({
+            success: true,
+            data: [] as Vendor[],
+            pagination: {
+              page: 1,
+              limit: 5000,
+              total: 0,
+              hasMore: false,
+              totalPages: 0,
+              canLoadAll: true,
+            },
+          }),
     }).subscribe({
-      next: ({ groups, units }) => {
+      next: ({ groups, units, vendors }) => {
         const activeGroups = (groups.data || []).filter((item) => item.status === 'ACTIVE');
         const activeUnits = (units.data || []).filter((item) => item.status === 'ACTIVE');
 
         this.groups.set(activeGroups);
         this.units.set(activeUnits);
+        this.vendors.set(vendors.data || []);
 
         const selectedGroupId =
           activeGroups.find((item) => item._id === this.requestedGroupId)?._id
@@ -651,6 +710,7 @@ export class StockComponent implements OnInit {
     this.variantPricingMode.set('NONE');
     
     this.addStockForm.reset({
+      vendorId: '',
       baseQuantity: null,
       baseUnit: this.baseUnitId() || '',
       subQuantity: null,
@@ -813,6 +873,11 @@ export class StockComponent implements OnInit {
     }
 
     this.pricingForm.markAllAsTouched();
+    if (this.vendorManagementEnabled() && !String(this.addStockForm.controls.vendorId.value || '').trim()) {
+      this.addStockForm.controls.vendorId.markAsTouched();
+      this.toast.error('Select a vendor before adding stock.');
+      return;
+    }
 
     // ─── Variant-tracked group path (ATTRIBUTE / HYBRID) ───
     if (this.isVariantTrackedGroup()) {
@@ -847,6 +912,7 @@ export class StockComponent implements OnInit {
     const pricingFieldValues = this.pricingForm.getRawValue();
     const stockRequest = this.stockService.addStock({
       groupId: this.selectedGroupId(),
+      ...(this.vendorManagementEnabled() ? { vendorId: String(this.addStockForm.controls.vendorId.value || '') } : {}),
       quantity: finalQty,
       unitId: baseId,
       costComponents: this.buildCostComponentsPayload(pricingFieldValues),
@@ -860,6 +926,12 @@ export class StockComponent implements OnInit {
   private saveAddStockForVariantTrackedGroup(): void {
     const groupId = this.selectedGroupId();
     if (!groupId) {
+      return;
+    }
+
+    if (this.vendorManagementEnabled() && !String(this.addStockForm.controls.vendorId.value || '').trim()) {
+      this.addStockForm.controls.vendorId.markAsTouched();
+      this.toast.error('Select a vendor before adding stock.');
       return;
     }
 
@@ -938,6 +1010,7 @@ export class StockComponent implements OnInit {
 
       return this.stockService.addStock({
         groupId,
+        ...(this.vendorManagementEnabled() ? { vendorId: String(this.addStockForm.controls.vendorId.value || '') } : {}),
         quantity: allocation.quantity * Number(allocation.variant.quantity || 0),
         unitId: allocation.variant.unitId || baseId,
         variantId: allocation.variantId,
@@ -1022,6 +1095,8 @@ export class StockComponent implements OnInit {
 
     if (event.actionKey === 'view-details') {
       this.openStockHistoryDetails(entry);
+    } else if (event.actionKey === 'edit') {
+      this.openEditStock(entry);
     }
   }
 
@@ -1099,6 +1174,7 @@ export class StockComponent implements OnInit {
   openEditStock(entry: StockHistoryEntry): void {
     this.selectedHistoryEntryId.set(entry._id);
     this.editStockForm.reset({
+      vendorId: entry.vendorId || entry.vendor?._id || '',
       quantity: entry.quantity,
       unitId: entry.unitId?._id || '',
       notes: entry.notes || '',
@@ -1122,11 +1198,16 @@ export class StockComponent implements OnInit {
     if (this.editStockForm.invalid || !entryId) {
       return;
     }
+    if (this.vendorManagementEnabled() && !String(this.editStockForm.controls.vendorId.value || '').trim()) {
+      this.editStockForm.controls.vendorId.markAsTouched();
+      return;
+    }
 
     const formValue = this.editStockForm.getRawValue();
     this.saving.set(true);
 
     this.stockService.updateStockEntry(entryId, {
+      ...(this.vendorManagementEnabled() ? { vendorId: formValue.vendorId || '' } : {}),
       quantity: Number(formValue.quantity),
       unitId: formValue.unitId || '',
       notes: formValue.notes?.trim() || undefined,
@@ -1182,6 +1263,7 @@ export class StockComponent implements OnInit {
 
   isAddStockSaveDisabled(): boolean {
     if (this.saving() || !this.selectedGroupId()) return true;
+    if (this.vendorManagementEnabled() && !String(this.addStockForm.controls.vendorId.value || '').trim()) return true;
     if (this.isVariantTrackedGroup()) {
       const activeVariants = this.groupVariants().filter((v) => this.getAllocationQty(v._id) > 0);
       if (!activeVariants.length) {
@@ -1204,7 +1286,9 @@ export class StockComponent implements OnInit {
   }
 
   isEditStockSaveDisabled(): boolean {
-    return this.saving() || !this.canUpdateStock() || this.editStockForm.invalid || !this.selectedHistoryEntryId();
+    const missingVendor = this.vendorManagementEnabled()
+      && !String(this.editStockForm.controls.vendorId.value || '').trim();
+    return this.saving() || !this.canUpdateStock() || this.editStockForm.invalid || !this.selectedHistoryEntryId() || missingVendor;
   }
 
   isCorrectionSaveDisabled(): boolean {

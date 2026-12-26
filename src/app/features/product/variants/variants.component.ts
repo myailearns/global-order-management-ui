@@ -16,6 +16,7 @@ import {
   GomModalComponent,
   GomSelectOption,
   GomTableColumn,
+  GomTableBulkAction,
   GomTableComponent,
   GomTableQuery,
   GomTableRow,
@@ -31,6 +32,7 @@ import { RichTextEditorComponent } from '../../../shared/components/rich-text-ed
 import { DisableIfNoFeatureDirective } from '../../../shared/directives/disable-if-no-feature.directive';
 import { PageHeadingComponent } from '../../../shared/components/page-heading/page-heading.component';
 import { ProductCollection, ProductCollectionsService } from '../product-collections/product-collections.service';
+import { BarcodeConfig, DeliveryService, SkuConfig } from '../../delivery/delivery.service';
 import {
   Group,
   Unit,
@@ -39,11 +41,14 @@ import {
   VariantPricePreview,
   VariantsService,
 } from './variants.service';
+import { BarcodeLabelsComponent } from './barcode-labels/barcode-labels.component';
 
 interface VariantRow extends GomTableRow {
   id: string;
   _id: string;
   name: string;
+  sku: string;
+  barcode: string;
   itemType: string;
   quantity: string;
   convertedQuantity: string;
@@ -112,6 +117,7 @@ interface VariantCollectionMembership {
     ImagePickerComponent,
     RichTextEditorComponent,
     PageHeadingComponent,
+    BarcodeLabelsComponent,
   ],
   templateUrl: './variants.component.html',
   styleUrl: './variants.component.scss',
@@ -127,6 +133,7 @@ export class VariantsComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly authSession = inject(AuthSessionService);
   private readonly translate = inject(TranslateService);
+  private readonly deliveryService = inject(DeliveryService);
 
   readonly loading = signal(false);
   readonly viewportWidth = signal<number>(window.innerWidth);
@@ -137,6 +144,8 @@ export class VariantsComponent implements OnInit {
       || this.authSession.hasFeature('variant.update')
   );
   readonly canDeleteVariant = computed(() => this.authSession.hasFeature('variant.delete'));
+  readonly canManageBarcodes = computed(() => this.authSession.hasFeature('barcode.config'));
+  readonly canManageSkus = computed(() => this.authSession.hasFeature('sku.config'));
   readonly canManageProductCollections = computed(
     () => this.authSession.hasFeature('productCollection.list') && this.authSession.hasFeature('productCollection.assign')
   );
@@ -175,6 +184,11 @@ export class VariantsComponent implements OnInit {
     const groupId = this.selectedGroupId();
     return this.groups().find((g) => g._id === groupId) || null;
   });
+  readonly effectiveBarcodeValueSource = computed(() =>
+    this.selectedGroup()?.barcodeValueSourceOverride
+      || this.barcodeConfig()?.barcodeValueSource
+      || 'VENBUZ_GENERATED'
+  );
 
   readonly needsOptionSelections = computed(() => {
     const group = this.selectedGroup();
@@ -235,6 +249,22 @@ export class VariantsComponent implements OnInit {
   readonly variantCollectionMemberships = signal<VariantCollectionMembership[]>([]);
   readonly availableProductCollections = signal<ProductCollection[]>([]);
   readonly formOpen = signal(false);
+  readonly barcodeConfig = signal<BarcodeConfig | null>(null);
+  readonly skuConfig = signal<SkuConfig | null>(null);
+  readonly selectedBarcodeRows = signal<VariantRow[]>([]);
+  readonly barcodeLabelsOpen = signal(false);
+  readonly barcodeActionBusyKey = signal<string | null>(null);
+  readonly barcodeRegenerateConfirmOpen = signal(false);
+  readonly barcodeRegenerateVariantId = signal<string | null>(null);
+  readonly barcodeRegenerateVariantName = signal('');
+  readonly skuRegenerateConfirmOpen = signal(false);
+  readonly skuRegenerateVariantId = signal<string | null>(null);
+  readonly skuRegenerateVariantName = signal('');
+  readonly skuActionBusyKey = signal<string | null>(null);
+  readonly barcodeLabelVariants = computed(() => {
+    const selectedIds = new Set(this.selectedBarcodeRows().map((row) => row._id));
+    return this.variants().filter((variant) => selectedIds.has(variant._id));
+  });
   readonly pickerOpen = signal(false);
   // Media state
   readonly groupImages = signal<GroupImage[]>([]);
@@ -273,6 +303,8 @@ export class VariantsComponent implements OnInit {
 
   readonly variantForm = this.fb.group({
     name: ['', [Validators.required]],
+    sku: [''],
+    barcode: [''],
     quantity: [null as number | null, [Validators.required, Validators.min(0.000001)]],
     createAsPack: [false],
     packCount: [1, [Validators.min(1)]],
@@ -484,6 +516,8 @@ export class VariantsComponent implements OnInit {
 
   readonly columns: GomTableColumn<VariantRow>[] = [
     { key: 'name', header: 'Sellable Item', sortable: true, filterable: true, width: '16rem' },
+    { key: 'sku', header: 'SKU', sortable: true, filterable: true, width: '10rem' },
+    { key: 'barcode', header: 'Barcode', sortable: true, filterable: true, width: '12rem' },
     { key: 'itemType', header: 'Item Type', sortable: true, width: '10rem' },
     { key: 'quantity', header: 'Weight', sortable: true, width: '9rem' },
     { key: 'convertedQuantity', header: 'Base Qty', sortable: true, width: '10rem' },
@@ -508,6 +542,45 @@ export class VariantsComponent implements OnInit {
           disabled: () => !this.canUpdateVariant(),
         },
         {
+          label: () => this.canManageSkus() && this.skuConfig()?.source === 'AUTO' ? 'Generate SKU' : 'SKU generation not available',
+          icon: 'ri-hashtag',
+          actionKey: 'sku-generate',
+          variant: 'secondary',
+          disabled: (row) => !this.canManageSkus() || this.skuConfig()?.source !== 'AUTO' || row.sku !== '-',
+        },
+        {
+          label: () => this.canManageSkus() && this.skuConfig()?.source === 'AUTO' ? 'Regenerate SKU' : 'SKU regeneration not available',
+          icon: 'ri-refresh-line',
+          actionKey: 'sku-regenerate',
+          variant: 'secondary',
+          disabled: (row) => !this.canManageSkus() || this.skuConfig()?.source !== 'AUTO' || row.sku === '-',
+        },
+        {
+          label: () => this.canManageBarcodes() ? 'Generate Barcode' : 'Barcode feature not available',
+          icon: 'ri-barcode-line',
+          actionKey: 'barcode-generate',
+          variant: 'secondary',
+          disabled: (row) => !this.canManageBarcodes()
+            || this.effectiveBarcodeValueSource() === 'MANUAL'
+            || row.barcode !== '-',
+        },
+        {
+          label: () => this.canManageBarcodes() ? 'Regenerate Barcode' : 'Barcode feature not available',
+          icon: 'ri-refresh-line',
+          actionKey: 'barcode-regenerate',
+          variant: 'secondary',
+          disabled: (row) => !this.canManageBarcodes()
+            || this.effectiveBarcodeValueSource() === 'MANUAL'
+            || row.barcode === '-',
+        },
+        {
+          label: 'Print Labels',
+          icon: 'ri-printer-line',
+          actionKey: 'barcode-print',
+          variant: 'secondary',
+          disabled: (row) => row.barcode === '-',
+        },
+        {
           label: () => this.canManageProductCollections() ? 'Collections' : 'No permission for collections',
           icon: 'ri-folders-line',
           actionKey: 'collections',
@@ -522,6 +595,33 @@ export class VariantsComponent implements OnInit {
           disabled: () => !this.canDeleteVariant(),
         },
       ],
+    },
+  ];
+
+  readonly barcodeBulkActions: GomTableBulkAction<VariantRow>[] = [
+    {
+      actionKey: 'sku-generate-missing',
+      label: 'Generate Missing SKUs',
+      icon: 'ri-hashtag',
+      variant: 'secondary',
+      visible: () => this.canManageSkus() && this.skuConfig()?.source === 'AUTO',
+      disabled: (rows) => !rows.length || !!this.skuActionBusyKey(),
+    },
+    {
+      actionKey: 'barcode-generate-missing',
+      label: 'Generate Missing Barcodes',
+      icon: 'ri-barcode-line',
+      variant: 'secondary',
+      visible: () => this.canManageBarcodes() && this.effectiveBarcodeValueSource() !== 'MANUAL',
+      disabled: (rows) => !rows.length || !!this.barcodeActionBusyKey(),
+    },
+    {
+      actionKey: 'barcode-print',
+      label: 'Preview / Print Labels',
+      icon: 'ri-printer-line',
+      variant: 'primary',
+      visible: (rows) => rows.some((row) => row.barcode !== '-'),
+      disabled: (rows) => !rows.some((row) => row.barcode !== '-'),
     },
   ];
 
@@ -568,6 +668,8 @@ export class VariantsComponent implements OnInit {
         id: variant._id,
         _id: variant._id,
         name: displayName,
+        sku: variant.sku || '-',
+        barcode: variant.barcode || '-',
         itemType: variant.itemType === 'PACK' ? 'Pack of Items' : 'Individual Item',
         quantity: `${this.formatNumber(variant.quantity)} ${symbol}`.trim(),
         convertedQuantity: this.formatNumber(variant.convertedQuantity),
@@ -714,6 +816,26 @@ export class VariantsComponent implements OnInit {
     this.requestedGroupId = this.route.snapshot.queryParamMap.get('groupId') || '';
     this.setupPricePreviewWatcher();
     this.loadInitialData();
+    this.loadBarcodeConfig();
+    this.loadSkuConfig();
+  }
+
+  private loadBarcodeConfig(): void {
+    if (!this.canManageBarcodes()) {
+      return;
+    }
+    this.deliveryService.getBarcodeConfig().subscribe({
+      next: (response) => this.barcodeConfig.set(response.data || null),
+      error: () => this.barcodeConfig.set(null),
+    });
+  }
+
+  private loadSkuConfig(): void {
+    if (!this.canManageSkus()) return;
+    this.deliveryService.getSkuConfig().subscribe({
+      next: (response) => this.skuConfig.set(response.data || null),
+      error: () => this.skuConfig.set(null),
+    });
   }
 
   private setupPricePreviewWatcher(): void {
@@ -907,6 +1029,8 @@ export class VariantsComponent implements OnInit {
     
     this.variantForm.reset({
       name: '',
+      sku: '',
+      barcode: '',
       quantity: null,
       createAsPack: false,
       packCount: 1,
@@ -970,6 +1094,8 @@ export class VariantsComponent implements OnInit {
         additionalPrice: 0,
         displayName: defaultDisplayName,
         fieldOverridesJson: '',
+        sku: '',
+        barcode: '',
       }),
       mode: 'MANUAL',
       selected: true,
@@ -1594,6 +1720,10 @@ export class VariantsComponent implements OnInit {
       const finalName = (row.displayName || '').trim() || this.buildDraftRowDefaultName(row);
       return {
         name: finalName,
+        sku: row.form.controls.sku.value?.trim() || undefined,
+        barcode: this.effectiveBarcodeValueSource() === 'MANUAL'
+          ? row.form.controls.barcode.value?.trim() || undefined
+          : undefined,
         itemType: row.itemType,
         quantity: Number(row.quantity),
         unitId: row.unitId,
@@ -1606,10 +1736,7 @@ export class VariantsComponent implements OnInit {
     });
 
     this.bulkSaving.set(true);
-    this.service.createVariants({
-      groupId,
-      variants: variantsPayload,
-    }).subscribe({
+    this.service.createVariantsInBatches(groupId, variantsPayload).subscribe({
       next: () => {
         this.bulkSaving.set(false);
         this.toast.success(this.translate.instant('gom.variantsWorkspace.toast.saveSuccess', { count: variantsPayload.length }));
@@ -1672,6 +1799,8 @@ export class VariantsComponent implements OnInit {
 
     this.variantForm.reset({
       name: variant.name || '',
+      sku: variant.sku || '',
+      barcode: variant.barcode || '',
       quantity: variant.quantity,
       createAsPack: isPackVariant,
       packCount: 1,
@@ -1931,10 +2060,14 @@ export class VariantsComponent implements OnInit {
 
     const variantName = (formValue.name || '').trim() || this.defaultVariantName();
     const fieldOverrides = this.variantFieldOverrides();
+    const sku = (formValue.sku || '').trim() || null;
+    const barcode = (formValue.barcode || '').trim() || null;
 
     if (editingId) {
       this.service.updateVariant(editingId, {
         name: variantName,
+        sku,
+        ...(this.effectiveBarcodeValueSource() === 'MANUAL' ? { barcode } : {}),
         itemType: formValue.createAsPack ? 'PACK' : 'INDIVIDUAL',
         quantity: effectiveQuantity,
         unitId: formValue.unitId || '',
@@ -1968,6 +2101,10 @@ export class VariantsComponent implements OnInit {
       variants: [
         {
           name: variantName,
+          sku: sku || undefined,
+          barcode: this.effectiveBarcodeValueSource() === 'MANUAL'
+            ? barcode || undefined
+            : undefined,
           itemType: formValue.createAsPack ? 'PACK' : 'INDIVIDUAL',
           quantity: effectiveQuantity,
           unitId: formValue.unitId || '',
@@ -2030,6 +2167,35 @@ export class VariantsComponent implements OnInit {
       return;
     }
 
+    if (event.actionKey === 'barcode-generate') {
+      this.generateVariantBarcode(variant);
+      return;
+    }
+
+    if (event.actionKey === 'sku-generate') {
+      this.generateVariantSku(variant);
+      return;
+    }
+
+    if (event.actionKey === 'sku-regenerate') {
+      this.skuRegenerateVariantId.set(variant._id);
+      this.skuRegenerateVariantName.set(variant.name);
+      this.skuRegenerateConfirmOpen.set(true);
+      return;
+    }
+
+    if (event.actionKey === 'barcode-regenerate') {
+      this.barcodeRegenerateVariantId.set(variant._id);
+      this.barcodeRegenerateVariantName.set(variant.name);
+      this.barcodeRegenerateConfirmOpen.set(true);
+      return;
+    }
+
+    if (event.actionKey === 'barcode-print') {
+      this.openBarcodeLabels([variant]);
+      return;
+    }
+
     if (event.actionKey === 'delete') {
       if (!this.canDeleteVariant()) {
         return;
@@ -2055,6 +2221,169 @@ export class VariantsComponent implements OnInit {
       }
       this.openVariantCollections(variant);
     }
+  }
+
+  onSelectedVariantsChange(rows: VariantRow[]): void {
+    this.selectedBarcodeRows.set(rows);
+  }
+
+  onBarcodeBulkAction(event: { actionKey: string; selectedRows: VariantRow[] }): void {
+    this.onSelectedVariantsChange(event.selectedRows);
+    if (event.actionKey === 'barcode-generate-missing') {
+      this.generateMissingBarcodes(event.selectedRows.map((row) => row._id));
+      return;
+    }
+    if (event.actionKey === 'sku-generate-missing') {
+      this.generateMissingSkus(event.selectedRows.map((row) => row._id));
+      return;
+    }
+    if (event.actionKey === 'barcode-print') {
+      this.openBarcodeLabels(
+        this.variants().filter((variant) => event.selectedRows.some((row) => row._id === variant._id))
+      );
+    }
+  }
+
+  generateMissingBarcodesForGroup(): void {
+    if (this.selectedGroupId()) {
+      this.generateMissingBarcodes(undefined, this.selectedGroupId());
+    }
+  }
+
+  generateMissingSkusForGroup(): void {
+    if (this.selectedGroupId()) this.generateMissingSkus(undefined, this.selectedGroupId());
+  }
+
+  confirmSkuRegeneration(): void {
+    const variantId = this.skuRegenerateVariantId();
+    if (!variantId) return;
+    this.skuActionBusyKey.set(variantId);
+    this.skuRegenerateConfirmOpen.set(false);
+    this.service.regenerateVariantSku(variantId).subscribe({
+      next: () => {
+        this.toast.success('SKU regenerated successfully.');
+        this.skuActionBusyKey.set(null);
+        this.loadVariants(this.selectedGroupId());
+      },
+      error: (error) => {
+        this.toast.error(this.extractApiMessage(error) || 'Failed to regenerate SKU.');
+        this.skuActionBusyKey.set(null);
+      },
+    });
+  }
+
+  cancelSkuRegeneration(): void {
+    this.skuRegenerateConfirmOpen.set(false);
+    this.skuRegenerateVariantId.set(null);
+    this.skuRegenerateVariantName.set('');
+  }
+
+  confirmBarcodeRegeneration(): void {
+    const variantId = this.barcodeRegenerateVariantId();
+    if (!variantId) {
+      return;
+    }
+    this.barcodeActionBusyKey.set(variantId);
+    this.barcodeRegenerateConfirmOpen.set(false);
+    this.service.regenerateVariantBarcode(variantId).subscribe({
+      next: () => {
+        this.toast.success('Barcode regenerated successfully.');
+        this.barcodeActionBusyKey.set(null);
+        this.loadVariants(this.selectedGroupId());
+      },
+      error: (error) => {
+        this.toast.error(this.extractApiMessage(error) || 'Failed to regenerate barcode.');
+        this.barcodeActionBusyKey.set(null);
+      },
+    });
+  }
+
+  cancelBarcodeRegeneration(): void {
+    this.barcodeRegenerateConfirmOpen.set(false);
+    this.barcodeRegenerateVariantId.set(null);
+    this.barcodeRegenerateVariantName.set('');
+  }
+
+  closeBarcodeLabels(): void {
+    this.barcodeLabelsOpen.set(false);
+  }
+
+  private generateVariantBarcode(variant: Variant): void {
+    if (variant.barcode) {
+      this.toast.warning('This sellable item already has a barcode. Use Regenerate to replace it.');
+      return;
+    }
+    this.barcodeActionBusyKey.set(variant._id);
+    this.service.generateVariantBarcode(variant._id).subscribe({
+      next: () => {
+        this.toast.success('Barcode generated successfully.');
+        this.barcodeActionBusyKey.set(null);
+        this.loadVariants(this.selectedGroupId());
+      },
+      error: (error) => {
+        this.toast.error(this.extractApiMessage(error) || 'Failed to generate barcode.');
+        this.barcodeActionBusyKey.set(null);
+      },
+    });
+  }
+
+  private generateVariantSku(variant: Variant): void {
+    if (variant.sku) {
+      this.toast.warning('This sellable item already has an SKU. Use Regenerate to replace it.');
+      return;
+    }
+    this.skuActionBusyKey.set(variant._id);
+    this.service.generateVariantSku(variant._id).subscribe({
+      next: () => {
+        this.toast.success('SKU generated successfully.');
+        this.skuActionBusyKey.set(null);
+        this.loadVariants(this.selectedGroupId());
+      },
+      error: (error) => {
+        this.toast.error(this.extractApiMessage(error) || 'Failed to generate SKU.');
+        this.skuActionBusyKey.set(null);
+      },
+    });
+  }
+
+  private generateMissingSkus(variantIds?: string[], groupId?: string): void {
+    this.skuActionBusyKey.set('bulk');
+    this.service.generateVariantSkus({ variantIds, groupId }).subscribe({
+      next: (response) => {
+        this.toast.success(`${response.data?.generated || 0} SKU(s) generated.`);
+        this.skuActionBusyKey.set(null);
+        this.loadVariants(this.selectedGroupId());
+      },
+      error: (error) => {
+        this.toast.error(this.extractApiMessage(error) || 'Failed to generate missing SKUs.');
+        this.skuActionBusyKey.set(null);
+      },
+    });
+  }
+
+  private generateMissingBarcodes(variantIds?: string[], groupId?: string): void {
+    this.barcodeActionBusyKey.set('bulk');
+    this.service.generateVariantBarcodes({ variantIds, groupId }).subscribe({
+      next: (response) => {
+        this.toast.success(`${response.data?.generated || 0} barcode(s) generated.`);
+        this.barcodeActionBusyKey.set(null);
+        this.loadVariants(this.selectedGroupId());
+      },
+      error: (error) => {
+        this.toast.error(this.extractApiMessage(error) || 'Failed to generate missing barcodes.');
+        this.barcodeActionBusyKey.set(null);
+      },
+    });
+  }
+
+  private openBarcodeLabels(variants: Variant[]): void {
+    const ids = variants.filter((variant) => !!variant.barcode).map((variant) => variant._id);
+    if (!ids.length) {
+      this.toast.warning('Generate a barcode before previewing or printing labels.');
+      return;
+    }
+    this.selectedBarcodeRows.set(this.rows().filter((row) => ids.includes(row._id)));
+    this.barcodeLabelsOpen.set(true);
   }
 
   closeVariantCollectionsModal(): void {
@@ -2818,6 +3147,8 @@ export class VariantsComponent implements OnInit {
         additionalPrice: 0,
         displayName: defaultDisplayName,
         fieldOverridesJson: '',
+        sku: '',
+        barcode: '',
       }),
       mode: 'AUTO',
       selected: true,
@@ -2888,6 +3219,8 @@ export class VariantsComponent implements OnInit {
     additionalPrice: number;
     displayName: string;
     fieldOverridesJson: string;
+    sku?: string;
+    barcode?: string;
   }) {
     return this.fb.group({
       selected: [value.selected],
@@ -2896,6 +3229,8 @@ export class VariantsComponent implements OnInit {
       additionalPrice: [value.additionalPrice],
       displayName: [value.displayName],
       fieldOverridesJson: [value.fieldOverridesJson],
+      sku: [value.sku || ''],
+      barcode: [value.barcode || ''],
     });
   }
 
@@ -2909,6 +3244,8 @@ export class VariantsComponent implements OnInit {
         additionalPrice: row.additionalPrice,
         displayName: row.displayName,
         fieldOverridesJson: row.fieldOverridesJson || '',
+        sku: row.form.controls.sku.value || '',
+        barcode: row.form.controls.barcode.value || '',
       }),
       mode: 'MANUAL',
       selected: true,

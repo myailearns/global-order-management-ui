@@ -1,0 +1,145 @@
+@use "theme" as theme;
+
+.settings-page {
+  display: grid;
+  gap: theme.get-gap(md);
+}
+
+.settings-page__header {
+  display: grid;
+  gap: theme.get-gap(xs);
+
+  p {
+    margin: 0;
+    color: theme.get-text(default-light);
+  }
+}
+
+.settings-form,
+.settings-section {
+  display: grid;
+  gap: theme.get-gap(md);
+}
+
+.settings-section {
+  h2,
+  p {
+    margin: 0;
+  }
+
+  h2 {
+    @include theme.typography-heading(md);
+  }
+
+  p {
+    color: theme.get-text(default-light);
+  }
+}
+
+.settings-section__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: theme.get-gap(md);
+}
+
+.radio-group {
+  display: flex;
+  gap: theme.get-gap(sm);
+}
+
+.radio-group--cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.radio-option {
+  display: flex;
+  align-items: flex-start;
+  gap: theme.get-gap(xs);
+  padding: theme.get-spacing(xs) theme.get-spacing(sm);
+  border: theme.get-border-size(hairline) solid theme.get-border(standard);
+  border-radius: theme.get-radius(sm);
+  background: theme.get-background(standard);
+  cursor: pointer;
+
+  input {
+    margin-top: theme.get-spacing(xxs);
+    accent-color: theme.get-text(primary);
+  }
+
+  span {
+    display: grid;
+    gap: theme.get-gap(xxs);
+  }
+
+  small {
+    color: theme.get-text(default-light);
+  }
+}
+
+.radio-option--card {
+  min-height: theme.get-size(md);
+}
+
+.radio-option--selected {
+  border-color: theme.get-border(primary);
+  background: theme.get-background(primary-light);
+}
+
+.settings-section__hint,
+.settings-section__notice {
+  @include theme.typography-body;
+}
+
+.settings-section__notice {
+  padding: theme.get-spacing(sm);
+  border-radius: theme.get-radius(sm);
+  background: theme.get-background(info);
+}
+
+.settings-page__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: theme.get-gap(sm);
+}
+
+.settings-page__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: theme.get-gap(sm);
+  padding: theme.get-spacing(sm);
+  border: theme.get-border-size(hairline) solid theme.get-border(danger);
+  border-radius: theme.get-radius(sm);
+  color: theme.get-text(danger);
+  background: theme.get-background(danger-light);
+}
+
+.settings-page__loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: theme.get-gap(sm);
+  min-height: theme.get-size(lg);
+}
+
+.settings-page__spinner {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@include theme.breakpoint-down(md) {
+  .settings-section__heading {
+    display: grid;
+  }
+
+  .radio-group--cards {
+    grid-template-columns: 1fr;
+  }
+}

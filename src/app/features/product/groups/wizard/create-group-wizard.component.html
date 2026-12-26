@@ -35,6 +35,41 @@
           ></gom-lib-select>
 
           <gom-lib-select
+            label="Product Display Mode"
+            placeholder="Select display mode"
+            [options]="productDisplayModeOptions"
+            [formControl]="basicForm.controls.productDisplayMode"
+            [disabled]="!canConfigureDisplayMode()"
+          ></gom-lib-select>
+
+          @if (showPrimaryAttributeSelection()) {
+            <gom-lib-select
+              label="Primary Attributes"
+              placeholder="Select primary attributes"
+              [multiple]="true"
+              [options]="displayAttributeOptions()"
+              [formControl]="basicForm.controls.primaryAttributeIds"
+            ></gom-lib-select>
+          }
+
+          @if (showDefaultSelection()) {
+            <gom-lib-select
+              label="Default Attribute"
+              placeholder="Select default attribute"
+              [options]="displayAttributeOptions()"
+              [formControl]="basicForm.controls.defaultAttributeId"
+            ></gom-lib-select>
+
+            <gom-lib-select
+              label="Default Attribute Value"
+              placeholder="Select default value"
+              [options]="defaultDisplayValueOptions()"
+              [formControl]="basicForm.controls.defaultAttributeValueId"
+              [disabled]="!basicForm.controls.defaultAttributeId.value"
+            ></gom-lib-select>
+          }
+
+          <gom-lib-select
             label="Category"
             placeholder="Select category"
             [options]="categoryOptions()"
@@ -51,6 +86,18 @@
               [formControl]="basicForm.controls.taxProfileId"
             ></gom-lib-select>
           }
+
+          <gom-lib-select
+            label="Barcode Value Source"
+            hint="Leave unchanged to use the tenant-level Barcode Configs setting."
+            [options]="[
+              { label: 'Use tenant setting', value: '' },
+              { label: 'VenBuz Generated', value: 'VENBUZ_GENERATED' },
+              { label: 'Use SKU', value: 'SKU' },
+              { label: 'Enter Existing Barcode', value: 'MANUAL' }
+            ]"
+            [formControl]="basicForm.controls.barcodeValueSourceOverride"
+          ></gom-lib-select>
         </div>
 
         <div class="form-grid" style="margin-top: 1rem;">

@@ -54,6 +54,43 @@ export interface AuthSecurityConfig {
   unlockWindowMinutes: number;
 }
 
+export type BarcodeType = 'CODE128';
+export type BarcodeValueSource = 'VENBUZ_GENERATED' | 'SKU' | 'MANUAL';
+
+export interface BarcodeConfig {
+  autoGenerateBarcode: boolean;
+  barcodeType: BarcodeType;
+  barcodeValueSource: BarcodeValueSource;
+  startingNumber: string;
+  sequenceStarted?: boolean;
+}
+
+export type SkuTextMode = 'FULL' | 'SHORT' | 'NONE';
+export type SkuAttributeDisplay = 'NAME' | 'VALUE' | 'BOTH';
+
+export interface SkuAttributeComponent {
+  key: string;
+  display: SkuAttributeDisplay;
+  nameLength: number;
+  valueLength: number;
+}
+
+export interface SkuConfig {
+  autoGenerateSku: boolean;
+  source: 'AUTO' | 'MANUAL';
+  separator: string;
+  prefix: string;
+  groupNameMode: SkuTextMode;
+  groupNameLength: number;
+  variantNameMode: SkuTextMode;
+  variantNameLength: number;
+  attributeComponents: SkuAttributeComponent[];
+  measuredComponent: 'INCLUDE' | 'NONE';
+  sequenceStart: string;
+  sequencePadding: number;
+  sequenceStarted?: boolean;
+}
+
 export interface OrderNotificationSettings {
   adminEmailEnabled: boolean;
   adminEmail: string;
@@ -63,8 +100,13 @@ export interface NotificationSettings {
   orderNotifications?: OrderNotificationSettings;
 }
 
+export type ProductImageSyncMode = 'THUMBNAIL' | 'FIRST_IMAGE' | 'ALL_IMAGES';
+
 export interface CreateOrderConfig {
   enableOfflineStorage: boolean;
+  syncCategoryImages?: boolean;
+  syncProductImages?: boolean;
+  productImageSyncMode?: ProductImageSyncMode;
   requireMemberForBilling: boolean;
   paymentStatuses: {
     pickup: string[];
@@ -450,6 +492,22 @@ export class DeliveryService {
         pinPolicy: config,
       },
     });
+  }
+
+  getBarcodeConfig(): Observable<ApiSuccess<BarcodeConfig>> {
+    return this.http.get<ApiSuccess<BarcodeConfig>>(`${environment.apiBaseUrl}/settings/barcode`);
+  }
+
+  updateBarcodeConfig(config: BarcodeConfig): Observable<ApiSuccess<BarcodeConfig>> {
+    return this.http.put<ApiSuccess<BarcodeConfig>>(`${environment.apiBaseUrl}/settings/barcode`, config);
+  }
+
+  getSkuConfig(): Observable<ApiSuccess<SkuConfig>> {
+    return this.http.get<ApiSuccess<SkuConfig>>(`${environment.apiBaseUrl}/settings/sku`);
+  }
+
+  updateSkuConfig(config: SkuConfig): Observable<ApiSuccess<SkuConfig>> {
+    return this.http.put<ApiSuccess<SkuConfig>>(`${environment.apiBaseUrl}/settings/sku`, config);
   }
 
   updateOrderNotificationSettings(config: Partial<OrderNotificationSettings>): Observable<ApiSuccess<TenantConfig>> {

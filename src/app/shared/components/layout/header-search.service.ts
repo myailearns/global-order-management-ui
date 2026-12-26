@@ -1,10 +1,17 @@
 import { Injectable, signal } from '@angular/core';
+import { Subject } from 'rxjs';
 
 @Injectable({ providedIn: 'root' })
 export class HeaderSearchService {
   readonly activeContext = signal<string | null>(null);
   readonly placeholder = signal('Search');
   readonly value = signal('');
+  private readonly filterRequests = new Subject<void>();
+  readonly filterRequests$ = this.filterRequests.asObservable();
+
+  requestFilter(): void {
+    this.filterRequests.next();
+  }
 
   activate(context: string, placeholder: string, initialValue = ''): void {
     this.activeContext.set(String(context || '').trim() || null);

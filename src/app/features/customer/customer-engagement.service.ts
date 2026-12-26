@@ -254,6 +254,10 @@ export class CustomerEngagementService {
     return this.http.get<ApiPaginated<CustomerDetail>>(`${this.customersUrl}?search=${encodeURIComponent(query)}`);
   }
 
+  listCustomers(page: number, limit: number): Observable<ApiPaginated<CustomerDetail>> {
+    return this.http.get<ApiPaginated<CustomerDetail>>(`${this.customersUrl}?page=${page}&limit=${limit}`);
+  }
+
   createCustomer(payload: { name: string; phone: string; email?: string }): Observable<ApiSuccess<CustomerDetail>> {
     return this.http.post<ApiSuccess<CustomerDetail>>(this.customersUrl, payload);
   }

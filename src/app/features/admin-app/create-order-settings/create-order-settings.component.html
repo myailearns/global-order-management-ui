@@ -20,6 +20,31 @@
             [formControl]="form.controls.enableOfflineStorage"
           ></gom-lib-checkbox>
 
+          @if (form.controls.enableOfflineStorage.value) {
+            <div class="create-order-settings__sub-options">
+              <gom-lib-checkbox
+                [label]="'createOrderSettings.base.syncCategoryImages' | translate"
+                [hint]="'createOrderSettings.base.syncCategoryImagesHint' | translate"
+                [formControl]="form.controls.syncCategoryImages"
+              ></gom-lib-checkbox>
+
+              <gom-lib-checkbox
+                [label]="'createOrderSettings.base.syncProductImages' | translate"
+                [hint]="'createOrderSettings.base.syncProductImagesHint' | translate"
+                [formControl]="form.controls.syncProductImages"
+              ></gom-lib-checkbox>
+
+              @if (form.controls.syncProductImages.value) {
+                <gom-lib-select
+                  [label]="'createOrderSettings.base.productImageMode' | translate"
+                  [hint]="'createOrderSettings.base.productImageModeHint' | translate"
+                  [options]="productImageModeOptions()"
+                  [formControl]="form.controls.productImageSyncMode"
+                ></gom-lib-select>
+              }
+            </div>
+          }
+
           <gom-lib-checkbox
             [label]="'createOrderSettings.base.requireMemberForBilling' | translate"
             [hint]="'createOrderSettings.base.requireMemberForBillingHint' | translate"

@@ -161,6 +161,12 @@
               }
               <th class="vws-col--charge">Extra Amount</th>
               <th class="vws-col--name">Sellable Item Name</th>
+              @if (skuConfig()?.source !== 'AUTO' || !skuConfig()?.autoGenerateSku) {
+                <th class="vws-col--name">SKU</th>
+              }
+              @if (effectiveBarcodeValueSource() === 'MANUAL') {
+                <th class="vws-col--name">Existing Barcode</th>
+              }
               <th class="vws-col--status">Status</th>
               <th class="vws-col--actions"></th>
             </tr>
@@ -245,6 +251,28 @@
                   ></gom-lib-input>
                 </td>
 
+                @if (skuConfig()?.source !== 'AUTO' || !skuConfig()?.autoGenerateSku) {
+                <td class="vws-td vws-td--name">
+                  <gom-lib-input
+                    [label]="''"
+                    type="text"
+                    placeholder="SKU"
+                    [formControl]="row.form.controls.sku"
+                  ></gom-lib-input>
+                </td>
+                }
+
+                @if (effectiveBarcodeValueSource() === 'MANUAL') {
+                  <td class="vws-td vws-td--name">
+                    <gom-lib-input
+                      [label]="''"
+                      type="text"
+                      placeholder="Barcode"
+                      [formControl]="row.form.controls.barcode"
+                    ></gom-lib-input>
+                  </td>
+                }
+
                 <td class="vws-td vws-td--status">
                   @if (row.error) {
                     <span class="vws-status-pill vws-status-pill--error" [title]="row.error">
@@ -275,6 +303,30 @@
   }
 
   <article class="master-page__table-shell">
+    <div class="variant-barcode-toolbar">
+      <div>
+        <strong>Barcode Operations</strong>
+        <p>Generate missing barcodes for this group or select items below to print labels.</p>
+      </div>
+      <gom-lib-button
+        type="button"
+        variant="secondary"
+        [disabled]="!canManageBarcodes() || effectiveBarcodeValueSource() === 'MANUAL' || !!barcodeActionBusyKey()"
+        (buttonClick)="generateMissingBarcodesForGroup()"
+      >
+        <i class="ri-barcode-box-line" aria-hidden="true"></i>
+        Generate Group Barcodes
+      </gom-lib-button>
+      <gom-lib-button
+        type="button"
+        variant="secondary"
+        [disabled]="!canManageSkus() || skuConfig()?.source !== 'AUTO' || !!skuActionBusyKey()"
+        (buttonClick)="generateMissingSkusForGroup()"
+      >
+        <i class="ri-hashtag" aria-hidden="true"></i>
+        Generate Group SKUs
+      </gom-lib-button>
+    </div>
     <gom-lib-table
       [columns]="columns"
       [rows]="rows()"
@@ -287,7 +339,13 @@
       searchPlaceholder="Search sellable items"
       emptyMessage="No sellable items found."
       [mobileCardView]="true"
+      [enableRowSelection]="canManageBarcodes()"
+      [showToolbar]="true"
+      [bulkActions]="barcodeBulkActions"
+      [bulkActionBusyKey]="barcodeActionBusyKey() || ''"
       (rowAction)="onRowAction($event)"
+      (selectedRowsChange)="onSelectedVariantsChange($event)"
+      (bulkAction)="onBarcodeBulkAction($event)"
       (queryChange)="onVariantTableQueryChange($event)"
     ></gom-lib-table>
 
@@ -330,6 +388,42 @@
           [formControl]="variantForm.controls.name"
           [error]="variantForm.controls.name.touched && variantForm.controls.name.invalid ? 'Name is required' : ''"
         ></gom-lib-input>
+
+        <div class="variant-form__row">
+          @if (editingVariantId() || skuConfig()?.source !== 'AUTO' || !skuConfig()?.autoGenerateSku) {
+          <gom-lib-input
+            label="SKU"
+            type="text"
+            placeholder="Enter a tenant-unique SKU"
+            [formControl]="variantForm.controls.sku"
+            hint="Required when barcode value source is Use SKU."
+          ></gom-lib-input>
+          } @else {
+            <div class="variant-form__barcode-summary">
+              <span>SKU</span>
+              <strong>Generated automatically</strong>
+              <small>The configured SKU pattern will be used when this item is saved.</small>
+            </div>
+          }
+
+          @if (effectiveBarcodeValueSource() === 'MANUAL') {
+            <gom-lib-input
+              label="Existing Barcode"
+              type="text"
+              placeholder="Enter manufacturer or supplier barcode"
+              [formControl]="variantForm.controls.barcode"
+              hint="Validated as CODE128."
+            ></gom-lib-input>
+          }
+        </div>
+
+        @if (editingVariantId() && effectiveBarcodeValueSource() !== 'MANUAL') {
+          <div class="variant-form__barcode-summary">
+            <span>Assigned barcode</span>
+            <strong>{{ variantForm.controls.barcode.value || 'Not generated' }}</strong>
+            <small>Existing barcode values are not changed when the configuration or SKU changes.</small>
+          </div>
+        }
 
         <!-- Status Field (for Edit mode only) -->
         @if (editingVariantId()) {
@@ -578,6 +672,17 @@
 </gom-lib-modal>
 
 <gom-lib-confirmation-modal
+  [(show)]="skuRegenerateConfirmOpen"
+  title="Regenerate SKU"
+  [message]="'Replace the existing SKU for ' + skuRegenerateVariantName() + '? Existing references may need to be updated.'"
+  confirmText="Regenerate"
+  confirmVariant="danger"
+  [busy]="!!skuActionBusyKey()"
+  (confirmed)="confirmSkuRegeneration()"
+  (cancelled)="cancelSkuRegeneration()"
+></gom-lib-confirmation-modal>
+
+<gom-lib-confirmation-modal
   [(show)]="deleteConfirmOpen"
   title="Delete Sellable Item"
   [message]="getDeleteMessage()"
@@ -587,6 +692,35 @@
   (confirmed)="confirmDelete()"
   (cancelled)="cancelDelete()"
 ></gom-lib-confirmation-modal>
+
+<gom-lib-confirmation-modal
+  [(show)]="barcodeRegenerateConfirmOpen"
+  title="Regenerate Barcode"
+  [message]="'Replace the existing barcode for ' + barcodeRegenerateVariantName() + '? Existing printed labels will no longer match.'"
+  confirmText="Regenerate"
+  confirmVariant="danger"
+  [busy]="!!barcodeActionBusyKey()"
+  (confirmed)="confirmBarcodeRegeneration()"
+  (cancelled)="cancelBarcodeRegeneration()"
+></gom-lib-confirmation-modal>
+
+<gom-lib-modal
+  title="Barcode Label Preview"
+  [(show)]="barcodeLabelsOpen"
+  (closed)="closeBarcodeLabels()"
+  size="large"
+>
+  <gom-barcode-labels
+    [variants]="barcodeLabelVariants()"
+    [groupName]="selectedGroup()?.name || ''"
+  ></gom-barcode-labels>
+  <footer class="gom-modal__action-layout" gom-modal-actions>
+    <div class="gom-modal__action-layout-start"></div>
+    <div class="gom-modal__action-layout-end">
+      <gom-lib-button type="button" variant="secondary" (buttonClick)="closeBarcodeLabels()">Close</gom-lib-button>
+    </div>
+  </footer>
+</gom-lib-modal>
 
 <gom-lib-modal
   [title]="'Sellable Item Collections'"

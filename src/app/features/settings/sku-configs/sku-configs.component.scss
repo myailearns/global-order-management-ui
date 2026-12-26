@@ -1,0 +1,161 @@
+@use "theme" as theme;
+
+.settings-page,
+.settings-form,
+.settings-section {
+  display: grid;
+  gap: theme.get-gap(md);
+}
+
+.settings-page__header {
+  display: grid;
+  gap: theme.get-gap(xs);
+
+  p {
+    margin: 0;
+    color: theme.get-text(default-light);
+  }
+}
+
+.settings-section {
+  h2,
+  p {
+    margin: 0;
+  }
+
+  p,
+  .settings-section__empty {
+    color: theme.get-text(default-light);
+  }
+}
+
+.settings-section__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: theme.get-gap(md);
+}
+
+.settings-grid {
+  display: grid;
+  gap: theme.get-gap(md);
+}
+
+.settings-grid--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.settings-control-card,
+.attribute-rule {
+  display: grid;
+  gap: theme.get-gap(sm);
+  padding: theme.get-spacing(sm);
+  border: theme.get-border-size(hairline) solid theme.get-border(light);
+  border-radius: theme.get-radius(sm);
+}
+
+.attribute-rule {
+  grid-template-columns: 1.2fr 1fr 0.6fr 0.6fr auto;
+  align-items: end;
+}
+
+.radio-group {
+  display: flex;
+  gap: theme.get-gap(sm);
+}
+
+.radio-group--cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.radio-option {
+  display: flex;
+  gap: theme.get-gap(xs);
+  align-items: flex-start;
+  padding: theme.get-spacing(xs) theme.get-spacing(sm);
+  border: theme.get-border-size(hairline) solid theme.get-border(standard);
+  border-radius: theme.get-radius(sm);
+  cursor: pointer;
+
+  input {
+    accent-color: theme.get-text(primary);
+  }
+
+  span {
+    display: grid;
+    gap: theme.get-gap(xxs);
+  }
+
+  small {
+    color: theme.get-text(default-light);
+  }
+}
+
+.radio-option--selected {
+  border-color: theme.get-border(primary);
+  background: theme.get-background(primary-light);
+}
+
+.sku-preview {
+  div {
+    display: grid;
+    gap: theme.get-gap(xs);
+  }
+
+  strong {
+    color: theme.get-text(primary);
+    @include theme.typography-heading(md);
+  }
+}
+
+.settings-section__notice,
+.settings-page__error {
+  padding: theme.get-spacing(sm);
+  border-radius: theme.get-radius(sm);
+}
+
+.settings-section__notice {
+  background: theme.get-background(info);
+}
+
+.settings-page__error {
+  color: theme.get-text(danger);
+  background: theme.get-background(danger-light);
+  border: theme.get-border-size(hairline) solid theme.get-border(danger);
+}
+
+.settings-page__loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: theme.get-gap(sm);
+  min-height: theme.get-size(lg);
+}
+
+.settings-page__spinner {
+  animation: spin 1s linear infinite;
+}
+
+.settings-page__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: theme.get-gap(sm);
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@include theme.breakpoint-down(md) {
+  .settings-grid--two,
+  .radio-group--cards,
+  .attribute-rule {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-section__header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

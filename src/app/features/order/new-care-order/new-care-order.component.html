@@ -95,14 +95,14 @@
             <button
               type="button"
               class="pos-categories__item"
-              [class.pos-categories__item--active]="selectedCategoryId() === category._id"
+              [class.pos-categories__item--active]="!globalFilterActive() && selectedCategoryId() === category._id"
               (click)="selectCategory(category._id || '')"
               (focus)="activeShortcutArea.set('category')"
               [title]="category.name"
             >
               <span class="pos-categories__item-thumb" aria-hidden="true">
                 @if (getCategoryImageUrl(category)) {
-                  <img [src]="getCategoryImageUrl(category)" [alt]="category.name" loading="lazy" />
+                  <img [src]="resolveImageUrl(getCategoryImageUrl(category))" [alt]="category.name" loading="lazy" />
                 } @else {
                   <img src="assets/no-image.svg" alt="" loading="lazy" />
                 }
@@ -127,6 +127,11 @@
           <h2>{{ productsPanelTitle() }}</h2>
           <span>{{ visibleVariantCards().length }} items</span>
         </div>
+        @if (productFilterAxes().length) {
+          <gom-lib-button type="button" variant="secondary" (buttonClick)="openProductFilters()">
+            <i class="ri-equalizer-line" aria-hidden="true"></i> Filters @if (activeProductFilterCount()) { ({{ activeProductFilterCount() }}) }
+          </gom-lib-button>
+        }
       </div>
 
       @if (productsLoading() && !visibleProducts().length) {
@@ -179,6 +184,9 @@
         </div>
 
         <div class="pos-products__scroll" (scroll)="onProductsScroll($event)">
+          @if (!visibleVariantCards().length && (activeProductFilterCount() || globalFilterActive())) {
+            <div class="pos-products__empty">No products match the selected filters.</div>
+          }
           <div class="pos-products__grid">
             @for (entry of visibleVariantCards(); track entry.variant._id || entry.variant.id) {
               <article
@@ -198,7 +206,7 @@
                       <span class="pos-product__qty-badge">{{ getVariantCartQuantity(entry.variant) }}</span>
                     }
                     @if (getVariantImageUrl(entry.group, entry.variant)) {
-                      <img [src]="getVariantImageUrl(entry.group, entry.variant)" [alt]="getVariantDisplayName(entry.group, entry.variant)" />
+                      <img [src]="resolveImageUrl(getVariantImageUrl(entry.group, entry.variant))" [alt]="getVariantDisplayName(entry.group, entry.variant)" />
                     } @else {
                       <img class="pos-product__no-image" src="assets/no-image.svg" [alt]="getVariantDisplayName(entry.group, entry.variant)" />
                     }
@@ -226,8 +234,10 @@
                       <div class="pos-product__stepper" aria-label="Change quantity">
                         <button type="button" [disabled]="isOrderFrozen()" (click)="$event.stopPropagation(); decreaseCartItem(entry.variant._id || entry.variant.id || '')" aria-label="Decrease quantity">−</button>
                         <span>{{ getVariantCartQuantity(entry.variant) }}</span>
-                        <button type="button" [disabled]="isOrderFrozen()" (click)="$event.stopPropagation(); increaseCartItem(entry.variant._id || entry.variant.id || '')" aria-label="Increase quantity">+</button>
+                        <button type="button" [disabled]="isOrderFrozen() || isVariantOutOfStock(entry.variant)" (click)="$event.stopPropagation(); increaseCartItem(entry.variant._id || entry.variant.id || '')" aria-label="Increase quantity">+</button>
                       </div>
+                    } @else if (isVariantOutOfStock(entry.variant)) {
+                      <span class="pos-stock-out">Out of stock</span>
                     } @else {
                       <button type="button" class="pos-product__add" [disabled]="isOrderFrozen()" (click)="$event.stopPropagation(); addVariantToCart(entry.group, entry.variant)">ADD</button>
                     }
@@ -284,19 +294,24 @@
 
       @if (canConfigureOrderType()) {
         <div class="pos-cart__type-row">
-          <span class="pos-cart__type-label">Order Type:</span>
+          <span class="pos-cart__type-label">Order Type</span>
           <gom-lib-chip tone="info" size="dense">
             {{ orderTypeLabel() }} · {{ appliedIntakeChannelLabel() }}
           </gom-lib-chip>
-          <button type="button" class="pos-cart__type-change" [disabled]="isOrderFrozen()" (click)="orderTypeEditorOpen() ? closeOrderTypeEditor() : openOrderTypeEditor()">
-            {{ orderTypeEditorOpen() ? 'Close' : 'Change' }}
-            <i [class]="orderTypeEditorOpen() ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>
+          <button type="button" class="pos-cart__type-change" [disabled]="isOrderFrozen()" (click)="openOrderTypeEditor()">
+            <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
           </button>
         </div>
       }
 
       @if (canConfigureOrderType() && orderTypeEditorOpen()) {
-        <section class="pos-order-type" aria-label="Select order type" [formGroup]="orderTypeForm">
+        <gom-lib-modal
+          title="Select Order Type"
+          [show]="true"
+          (closed)="closeOrderTypeEditor()"
+          size="medium"
+        >
+          <section class="pos-order-type" aria-label="Select order type" [formGroup]="orderTypeForm">
           <span class="pos-order-type__eyebrow">SELECT ORDER TYPE</span>
           <div class="pos-order-type__choices">
             <button
@@ -474,8 +489,11 @@
               (buttonClick)="applyOrderType()"
             >Apply Order Type</gom-lib-button>
           </div>
-        </section>
-      } @else if (canConfigureOrderType() && orderType() !== 'WALK_IN') {
+          </section>
+        </gom-lib-modal>
+      }
+
+      <!-- @if (canConfigureOrderType() && !orderTypeEditorOpen() && orderType() !== 'WALK_IN') {
         <section class="pos-order-type-summary">
           @if (orderType() === 'PICKUP_LATER') {
             <div><span>Pickup Location:</span><strong>{{ appliedPickupLocation()?.locationName || 'Main Store' }}</strong></div>
@@ -489,113 +507,7 @@
           }
           <div><span>Payment Status:</span><strong>{{ appliedOrderDetails().paymentStatus }}</strong></div>
         </section>
-      }
-
-      @if (customerEditorOpen()) {
-        <section class="pos-customer-flow" aria-label="Customer selection">
-          @if (customerEditorMode() === 'SEARCH') {
-            <div class="pos-customer-flow__heading">
-              <strong>Find Customer</strong>
-              <button type="button" aria-label="Close customer search" (click)="closeCustomerEditor()">×</button>
-            </div>
-
-            <gom-lib-input
-              label="Mobile Number"
-              placeholder="Enter 10-digit mobile number"
-              [formControl]="customerSearchControl"
-            ></gom-lib-input>
-
-            @if (customerSearchControl.value && customerSearchControl.value.length < 3) {
-              <p class="pos-customer-flow__hint">Enter at least 3 digits to search.</p>
-            }
-            @if (customerSearchLoading()) {
-              <p class="pos-customer-flow__status">Searching customers...</p>
-            } @else if (customerSearchError()) {
-              <p class="pos-customer-flow__error">{{ customerSearchError() }}</p>
-            } @else if (customerSearchResults().length) {
-              <p class="pos-customer-flow__matches">
-                {{ customerSearchResults().length }} {{ customerSearchResults().length === 1 ? 'match' : 'matches' }} found
-              </p>
-              <div class="pos-customer-flow__results">
-                @for (result of customerSearchResults(); track result._id) {
-                  <article class="pos-customer-result">
-                    <div class="pos-cart__avatar"></div>
-                    <div class="pos-customer-result__details">
-                      <strong>{{ result.name }}</strong>
-                      <span>{{ result.phone }}</span>
-                      @if (result.email) {
-                        <small>{{ result.email }}</small>
-                      }
-                    </div>
-                    <gom-lib-button type="button" variant="primary" (buttonClick)="selectCustomer(result)">SELECT</gom-lib-button>
-                  </article>
-                }
-              </div>
-            } @else if (customerSearchAttempted()) {
-              <div class="pos-customer-flow__not-found">
-                <strong>No customer found</strong>
-                <span>No profile exists for {{ customerSearchControl.value }}.</span>
-              </div>
-              <gom-lib-button type="button" variant="primary" [disabled]="isOrderFrozen()" (buttonClick)="showCreateCustomer()">
-                + Create New Customer
-              </gom-lib-button>
-            }
-
-            <div class="pos-customer-flow__divider"><span>or</span></div>
-            <button type="button" class="pos-customer-flow__walk-in" [disabled]="isOrderFrozen()" (click)="skipCustomerSelection()">
-              Skip — Continue as Walk-in Sale
-            </button>
-          } @else {
-            <div class="pos-customer-flow__heading">
-              <strong>Create New Profile</strong>
-              <button type="button" aria-label="Back to customer search" (click)="backToCustomerSearch()">×</button>
-            </div>
-            <div class="pos-customer-flow__form" [formGroup]="customerForm">
-              <gom-lib-input
-                label="Mobile Number"
-                placeholder="10-digit mobile number"
-                formControlName="phone"
-                [required]="true"
-              ></gom-lib-input>
-              @if (customerForm.controls.phone.touched && customerForm.controls.phone.invalid) {
-                <p class="pos-customer-flow__error">Enter a valid 10-digit mobile number.</p>
-              }
-              <gom-lib-input
-                label="Customer Name"
-                placeholder="Enter customer name"
-                formControlName="name"
-                [required]="true"
-              ></gom-lib-input>
-              @if (customerForm.controls.name.touched && customerForm.controls.name.invalid) {
-                <p class="pos-customer-flow__error">Customer name is required.</p>
-              }
-              <gom-lib-input
-                label="Email Address (Optional)"
-                type="email"
-                placeholder="name@example.com"
-                formControlName="email"
-              ></gom-lib-input>
-              @if (customerForm.controls.email.touched && customerForm.controls.email.invalid) {
-                <p class="pos-customer-flow__error">Enter a valid email address.</p>
-              }
-              @if (customerCreateError()) {
-                <p class="pos-customer-flow__error">{{ customerCreateError() }}</p>
-              }
-              <div class="pos-customer-flow__form-actions">
-                <gom-lib-button
-                  type="button"
-                  variant="primary"
-                  [disabled]="isOrderFrozen() || customerForm.invalid || customerCreating()"
-                  (buttonClick)="createAndSelectCustomer()"
-                >
-                  {{ customerCreating() ? 'CREATING...' : 'CREATE & SELECT' }}
-                </gom-lib-button>
-                <gom-lib-button type="button" variant="secondary" (buttonClick)="backToCustomerSearch()">Cancel</gom-lib-button>
-              </div>
-            </div>
-          }
-        </section>
-      }
+      } -->
 
       <div class="pos-cart__items">
         @if (cartEmpty()) {
@@ -629,7 +541,7 @@
                 <div class="pos-line-item__qty">
                   <button type="button" [disabled]="isOrderFrozen()" (click)="decreaseCartItem(item.variantId)">-</button>
                   <span>{{ item.quantity }}</span>
-                  <button type="button" [disabled]="isOrderFrozen()" (click)="increaseCartItem(item.variantId)">+</button>
+                  <button type="button" [disabled]="isOrderFrozen() || !hasStockFor(item.variantId, getCartItemExtraBase(item))" (click)="increaseCartItem(item.variantId)">+</button>
                 </div>
                 <button type="button" class="pos-line-item__remove" [disabled]="isOrderFrozen()" (click)="removeCartItem(item.variantId)">Remove</button>
               </div>
@@ -785,6 +697,89 @@
       <span>Account</span>
     </button>
   </nav>
+
+  <gom-lib-modal
+    [title]="customerEditorMode() === 'SEARCH' ? 'Find Customer' : 'Create New Profile'"
+    [show]="customerEditorOpen()"
+    (showChange)="customerEditorOpen.set($event)"
+    (closed)="closeCustomerEditor()"
+    size="medium"
+  >
+    <section class="pos-customer-flow" aria-label="Customer selection">
+      @if (customerEditorMode() === 'SEARCH') {
+        <gom-lib-input
+          label="Mobile Number"
+          placeholder="Enter 10-digit mobile number"
+          [formControl]="customerSearchControl"
+        ></gom-lib-input>
+
+        @if (customerSearchControl.value && customerSearchControl.value.length < 3) {
+          <p class="pos-customer-flow__hint">Enter at least 3 digits to search.</p>
+        }
+        @if (customerSearchLoading()) {
+          <p class="pos-customer-flow__status">Searching customers...</p>
+        } @else if (customerSearchError()) {
+          <p class="pos-customer-flow__error">{{ customerSearchError() }}</p>
+        } @else if (customerSearchResults().length) {
+          <p class="pos-customer-flow__matches">
+            {{ customerSearchResults().length }} {{ customerSearchResults().length === 1 ? 'match' : 'matches' }} found
+          </p>
+          <div class="pos-customer-flow__results">
+            @for (result of customerSearchResults(); track result._id) {
+              <article class="pos-customer-result">
+                <div class="pos-cart__avatar"></div>
+                <div class="pos-customer-result__details">
+                  <strong>{{ result.name }}</strong>
+                  <span>{{ result.phone }}</span>
+                  @if (result.email) {
+                    <small>{{ result.email }}</small>
+                  }
+                </div>
+                <gom-lib-button type="button" variant="primary" (buttonClick)="selectCustomer(result)">SELECT</gom-lib-button>
+              </article>
+            }
+          </div>
+        } @else if (customerSearchAttempted()) {
+          <div class="pos-customer-flow__not-found">
+            <strong>No customer found</strong>
+            <span>No profile exists for {{ customerSearchControl.value }}.</span>
+          </div>
+          <gom-lib-button type="button" variant="primary" [disabled]="isOrderFrozen()" (buttonClick)="showCreateCustomer()">
+            + Create New Customer
+          </gom-lib-button>
+        }
+
+        <div class="pos-customer-flow__divider"><span>or</span></div>
+        <button type="button" class="pos-customer-flow__walk-in" [disabled]="isOrderFrozen()" (click)="skipCustomerSelection()">
+          Skip — Continue as Walk-in Sale
+        </button>
+      } @else {
+        <div class="pos-customer-flow__form" [formGroup]="customerForm">
+          <gom-lib-input label="Mobile Number" placeholder="10-digit mobile number" formControlName="phone" [required]="true"></gom-lib-input>
+          @if (customerForm.controls.phone.touched && customerForm.controls.phone.invalid) {
+            <p class="pos-customer-flow__error">Enter a valid 10-digit mobile number.</p>
+          }
+          <gom-lib-input label="Customer Name" placeholder="Enter customer name" formControlName="name" [required]="true"></gom-lib-input>
+          @if (customerForm.controls.name.touched && customerForm.controls.name.invalid) {
+            <p class="pos-customer-flow__error">Customer name is required.</p>
+          }
+          <gom-lib-input label="Email Address (Optional)" type="email" placeholder="name@example.com" formControlName="email"></gom-lib-input>
+          @if (customerForm.controls.email.touched && customerForm.controls.email.invalid) {
+            <p class="pos-customer-flow__error">Enter a valid email address.</p>
+          }
+          @if (customerCreateError()) {
+            <p class="pos-customer-flow__error">{{ customerCreateError() }}</p>
+          }
+          <div class="pos-customer-flow__form-actions">
+            <gom-lib-button type="button" variant="primary" [disabled]="isOrderFrozen() || customerForm.invalid || customerCreating()" (buttonClick)="createAndSelectCustomer()">
+              {{ customerCreating() ? 'CREATING...' : 'CREATE & SELECT' }}
+            </gom-lib-button>
+            <gom-lib-button type="button" variant="secondary" (buttonClick)="backToCustomerSearch()">Cancel</gom-lib-button>
+          </div>
+        </div>
+      }
+    </section>
+  </gom-lib-modal>
 
   <gom-lib-modal
     [show]="offersPanelOpen()"
@@ -1098,7 +1093,7 @@
         @if (selectedUpiAccount()?.qrCodeUrl) {
           <div class="pos-payment-upi__qr-wrap">
             <div class="pos-payment-upi__qr-card">
-              <img [src]="selectedUpiAccount()?.qrCodeUrl || ''" alt="UPI QR code" />
+              <img [src]="resolveImageUrl(selectedUpiAccount()?.qrCodeUrl)" alt="UPI QR code" />
             </div>
           </div>
         } @else {
@@ -1199,6 +1194,80 @@
     </div>
   </gom-lib-modal>
 
+  <gom-lib-modal [show]="globalFilterOpen()" title="Global product filters" size="large" mobilePresentation="fullscreen" (closed)="globalFilterOpen.set(false)">
+    @if (globalFilterLoading()) {
+      <p role="status">Loading categories and products...</p>
+    } @else if (globalFilterError(); as error) {
+      <p role="alert">{{ error }}</p>
+      <gom-lib-button type="button" variant="secondary" (buttonClick)="openGlobalFilters()">Retry</gom-lib-button>
+    } @else {
+      <div class="pos-filter">
+        <section class="pos-filter__section">
+          <h4>Categories</h4>
+          <div class="pos-filter__values">
+            @for (category of categories(); track category._id) {
+              <gom-lib-checkbox [label]="category.name" [ngModel]="draftGlobalCategoryIds().includes(category._id || '')" [ngModelOptions]="{ standalone: true }" (checkedChange)="setGlobalCategory(category._id || '', $event)"></gom-lib-checkbox>
+            }
+          </div>
+        </section>
+        <section class="pos-filter__section">
+          <h4>Products</h4>
+          <div class="pos-filter__values">
+            @for (product of globalProductOptions(); track product._id) {
+              <gom-lib-checkbox [label]="product.name" [ngModel]="draftGlobalProductIds().includes(product._id)" [ngModelOptions]="{ standalone: true }" (checkedChange)="setGlobalProduct(product._id, $event)"></gom-lib-checkbox>
+            }
+          </div>
+        </section>
+        @for (axis of globalFilterAxes(); track axis.key) {
+          <section class="pos-filter__section">
+            <h4>{{ axis.label }}</h4>
+            <div class="pos-filter__values">
+              @for (value of axis.values; track value) {
+                <gom-lib-checkbox [label]="value" [ngModel]="(draftGlobalAttributeFilters()[axis.key] || []).includes(value)" [ngModelOptions]="{ standalone: true }" (checkedChange)="setGlobalAttribute(axis.key, value, $event)"></gom-lib-checkbox>
+              }
+            </div>
+          </section>
+        }
+      </div>
+    }
+    <footer class="gom-modal__action-layout" gom-modal-actions>
+      <div class="gom-modal__action-layout-start">
+        <gom-lib-button type="button" variant="secondary" (buttonClick)="clearGlobalFilters()">Clear all</gom-lib-button>
+      </div>
+      <div class="gom-modal__action-layout-end">
+        <gom-lib-button type="button" variant="primary" [disabled]="globalFilterLoading() || !!globalFilterError()" (buttonClick)="applyGlobalFilters()">Apply filters</gom-lib-button>
+      </div>
+    </footer>
+  </gom-lib-modal>
+
+  <gom-lib-modal [show]="productFilterOpen()" title="Filters" size="medium" mobilePresentation="fullscreen" (closed)="productFilterOpen.set(false)">
+    <div class="pos-filter">
+      @for (axis of productFilterAxes(); track axis.key) {
+        <section class="pos-filter__section">
+          <h4>{{ axis.label }}</h4>
+          <div class="pos-filter__values">
+            @for (value of axis.values; track value) {
+              <gom-lib-checkbox
+                [label]="value"
+                [ngModel]="(draftProductFilters()[axis.key] || []).includes(value)"
+                [ngModelOptions]="{ standalone: true }"
+                (checkedChange)="setProductFilter(axis.key, value, $event)"
+              ></gom-lib-checkbox>
+            }
+          </div>
+        </section>
+      }
+    </div>
+    <footer class="gom-modal__action-layout" gom-modal-actions>
+      <div class="gom-modal__action-layout-start">
+        <gom-lib-button type="button" variant="secondary" (buttonClick)="draftProductFilters.set({})">Clear all</gom-lib-button>
+      </div>
+      <div class="gom-modal__action-layout-end">
+        <gom-lib-button type="button" variant="primary" (buttonClick)="applyProductFilters()">Apply filters</gom-lib-button>
+      </div>
+    </footer>
+  </gom-lib-modal>
+
   <gom-lib-modal
     [show]="productDetailOpen()"
     [title]="detailGroup()?.name || 'Product Details'"
@@ -1212,7 +1281,7 @@
         <div class="pos-detail">
           <div class="pos-detail__media">
             @if (getVariantImageUrl(group, variant)) {
-              <img [src]="getVariantImageUrl(group, variant)" [alt]="getVariantDisplayName(group, variant)" />
+              <img [src]="resolveImageUrl(getVariantImageUrl(group, variant))" [alt]="getVariantDisplayName(group, variant)" />
             } @else {
               <img src="assets/no-image.svg" [alt]="getVariantDisplayName(group, variant)" />
             }
@@ -1232,7 +1301,7 @@
 
             @if (detailVariants().length > 1) {
               <section class="pos-detail__section" aria-labelledby="pack-size-title">
-                <h4 id="pack-size-title">Select Pack Size</h4>
+                <h4 id="pack-size-title">{{ group.groupType === 'ATTRIBUTE' || group.groupType === 'HYBRID' ? 'Select Variant' : 'Select Pack Size' }}</h4>
                 <div class="pos-detail__variants">
                   @for (option of detailVariants(); track option._id || option.id) {
                     <button
@@ -1241,7 +1310,7 @@
                       [class.pos-detail__variant--selected]="(detailVariant()?._id || detailVariant()?.id) === (option._id || option.id)"
                       (click)="selectDetailVariant(option)"
                     >
-                      <strong>{{ getVariantUnitText(option) }}</strong>
+                      <strong>{{ group.groupType === 'ATTRIBUTE' || group.groupType === 'HYBRID' ? getVariantDisplayName(group, option) : getVariantUnitText(option) }}</strong>
                       <span>{{ getVariantDisplayPrice(option) | currency:'INR':'symbol-narrow':'1.0-0' }}</span>
                       @if (getVariantMrpPrice(option) > getVariantDisplayPrice(option)) {
                         <small>{{ getVariantMrpPrice(option) | currency:'INR':'symbol-narrow':'1.0-2' }}</small>
@@ -1294,25 +1363,6 @@
               </section>
             }
 
-            <div class="pos-detail__divider"></div>
-            <div class="pos-detail__quantity-row">
-              <span>Quantity</span>
-              @if (getVariantCartQuantity(variant) > 0) {
-                <div class="pos-detail__stepper">
-                  <button
-                    type="button"
-                    [disabled]="isOrderFrozen() || getVariantCartQuantity(variant) <= 1"
-                    (click)="decreaseDetailQuantity(variant)"
-                    aria-label="Decrease quantity"
-                  >−</button>
-                  <strong>{{ getVariantCartQuantity(variant) }}</strong>
-                  <button type="button" [disabled]="isOrderFrozen()" (click)="increaseDetailQuantity(variant)" aria-label="Increase quantity">+</button>
-                </div>
-              } @else {
-                <button type="button" class="pos-detail__add" [disabled]="isOrderFrozen()" (click)="addVariantToCart(group, variant)">Add to Order</button>
-              }
-            </div>
-
             @if (group.description) {
               <div class="pos-detail__divider"></div>
               <section class="pos-detail__section">
@@ -1324,5 +1374,28 @@
         </div>
       }
     }
+    <footer class="pos-detail__quantity-row" gom-modal-actions>
+      @if (detailGroup(); as group) {
+        @if (detailVariant(); as variant) {
+          <span>Quantity</span>
+          @if (getVariantCartQuantity(variant) > 0) {
+            <div class="pos-detail__stepper">
+              <button
+                type="button"
+                [disabled]="isOrderFrozen() || getVariantCartQuantity(variant) <= 1"
+                (click)="decreaseDetailQuantity(variant)"
+                aria-label="Decrease quantity"
+              >−</button>
+              <strong>{{ getVariantCartQuantity(variant) }}</strong>
+              <button type="button" [disabled]="isOrderFrozen() || isVariantOutOfStock(variant)" (click)="increaseDetailQuantity(variant)" aria-label="Increase quantity">+</button>
+            </div>
+          } @else if (isVariantOutOfStock(variant)) {
+            <span class="pos-stock-out">Out of stock</span>
+          } @else {
+            <button type="button" class="pos-detail__add" [disabled]="isOrderFrozen()" (click)="addVariantToCart(group, variant)">Add to Order</button>
+          }
+        }
+      }
+    </footer>
   </gom-lib-modal>
 </section>

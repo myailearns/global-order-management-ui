@@ -211,7 +211,8 @@ export class AuthSessionService {
       { featureKey: 'user.list', route: '/saas-admin/users' },
       { featureKey: 'employees.view', route: '/saas-admin/employees' },
       { featureKey: 'category.list', route: '/masters/categories' },
-      { featureKey: 'order.list', route: '/orders' },
+      { featureKey: 'order.create', route: '/orders/create' },
+      { featureKey: 'order.list', route: '/orders/list' },
       { featureKey: 'group.list', route: '/product/groups' },
       { featureKey: 'offer.list', route: '/saas-admin/offers' },
       { featureKey: 'template.browse', route: '/templates/browse' },
@@ -221,11 +222,18 @@ export class AuthSessionService {
       { featureKey: 'catalog.config', route: '/settings/web-app/catalog' },
       { featureKey: 'checkoutpayments.config', route: '/settings/web-app/checkout-payments' },
       { featureKey: 'delivery.management', route: '/settings/delivery-management' },
+      { featureKey: 'barcode.config', route: '/settings/barcode-configs' },
+      { featureKey: 'sku.config', route: '/settings/sku-configs' },
       { featureKey: 'notification.broadcast', route: '/settings/push-notifications' },
       { featureKey: 'notification.create', route: '/settings/push-notifications/create' },
       { featureKey: 'notification.manage', route: '/settings/notification-settings' },
       { featureKey: 'notification.operations', route: '/settings/notification-ops' },
       { featureKey: 'employeeCode.config', route: '/settings/employee-code' },
+      { featureKey: 'createordersettings.config', route: '/admin-app/create-order-settings' },
+      { featureKey: 'billing.config', route: '/admin-app/billing' },
+      { featureKey: 'businessdetails.config', route: '/admin-app/business-details' },
+      { featureKey: 'paymentoptions.config', route: '/admin-app/payment-options' },
+      { featureKey: 'reports.sales.view', route: '/reports/sales' },
     ];
     const landingRoute = featureRoutes.find(({ featureKey }) => this.hasFeature(featureKey));
 
@@ -291,6 +299,21 @@ export class AuthSessionService {
       : [];
 
     return keys.includes(normalized);
+  }
+
+  hasEntitlement(featureKey?: string): boolean {
+    const normalized = String(featureKey || '').trim().toLowerCase();
+    if (!normalized) {
+      return true;
+    }
+
+    const session = this.sessionState();
+    if (!session || session.actorType !== 'tenant') {
+      return false;
+    }
+
+    return (session.featureKeys || [])
+      .some((key) => String(key || '').trim().toLowerCase() === normalized);
   }
 
   getFeatureConfigNumber(featureKey: string, configKey: string): number | null {

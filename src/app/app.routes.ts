@@ -35,8 +35,11 @@ import { PushNotificationsCreateComponent } from './features/settings/push-notif
 import { NotificationOpsComponent } from './features/settings/notification-ops/notification-ops.component';
 import { NotificationsSettingComponent } from './features/settings/notifications-setting';
 import { PinSecurityConfigComponent } from './features/settings/pin-security-config';
+import { BarcodeConfigsComponent } from './features/settings/barcode-configs';
+import { SkuConfigsComponent } from './features/settings/sku-configs';
 import { CustomersComponent } from './features/customer/customers';
 import { CustomerGroupsComponent } from './features/customer/customer-groups';
+import { VendorsComponent } from './features/vendor/vendors/vendors.component';
 import { SaasAccountsComponent } from './features/saas-platform/accounts/saas-accounts.component';
 import { PlatformUsersComponent } from './features/saas-platform/users/platform-users.component';
 import { FeatureCatalogComponent } from './features/saas-platform/entitlements/feature-catalog.component';
@@ -422,6 +425,14 @@ export const routes: Routes = [
 				},
 			},
 			{
+				path: 'vendors/list',
+				component: VendorsComponent,
+				data: {
+					actor: 'tenant',
+					featureKeys: ['vendor.list', 'vendor.view', 'vendor.create', 'vendor.edit', 'vendor.delete'],
+				},
+			},
+			{
 				path: 'settings/employee-code',
 				component: EmployeeCodeConfigComponent,
 				data: {
@@ -533,6 +544,28 @@ export const routes: Routes = [
 					featureKeys: ['security.config'],
 					title: 'PIN Security Policy',
 					description: 'Configure authentication attempts, lockout duration, and unlock policies for PIN-based customer access.',
+				},
+			},
+			{
+				path: 'settings/barcode-configs',
+				component: BarcodeConfigsComponent,
+				data: {
+					actor: 'tenant',
+					capability: 'tenant-admin',
+					featureKeys: ['barcode.config'],
+					title: 'Barcode Configs',
+					description: 'Configure barcode generation and scanning settings.',
+				},
+			},
+			{
+				path: 'settings/sku-configs',
+				component: SkuConfigsComponent,
+				data: {
+					actor: 'tenant',
+					capability: 'tenant-admin',
+					featureKeys: ['sku.config'],
+					title: 'SKU Configs',
+					description: 'Configure product SKU generation settings.',
 				},
 			},
 			{

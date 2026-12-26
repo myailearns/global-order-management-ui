@@ -1,0 +1,75 @@
+<section class="barcode-labels">
+  <div class="barcode-labels__options">
+    <gom-lib-select
+      label="Label Size"
+      [options]="labelSizes"
+      [formControl]="optionsForm.controls.labelSize"
+    ></gom-lib-select>
+    <gom-lib-input
+      label="Copies per Item"
+      type="number"
+      min="1"
+      max="100"
+      [formControl]="optionsForm.controls.copies"
+      [error]="optionsForm.controls.copies.invalid ? 'Enter between 1 and 100 copies.' : ''"
+    ></gom-lib-input>
+    <div class="barcode-labels__checkbox-row">
+      <gom-lib-checkbox
+        label="Include barcode value"
+        [formControl]="optionsForm.controls.includeBarcodeValue"
+      ></gom-lib-checkbox>
+      <gom-lib-checkbox
+        label="Include SKU"
+        [formControl]="optionsForm.controls.includeSku"
+      ></gom-lib-checkbox>
+      <gom-lib-checkbox
+        label="Include selling price"
+        [formControl]="optionsForm.controls.includePrice"
+      ></gom-lib-checkbox>
+    </div>
+  </div>
+
+  @if (missingBarcodeCount() > 0) {
+    <div class="barcode-labels__notice" role="status">
+      {{ missingBarcodeCount() }} selected item(s) do not have a barcode and will be skipped.
+    </div>
+  }
+
+  <div class="barcode-labels__preview" [class.barcode-labels__preview--large]="optionsForm.controls.labelSize.value === '100X50'">
+    @for (variant of previewLabels(); track $index) {
+      <article class="barcode-label">
+        <strong>{{ variant.name }}</strong>
+        <canvas #barcodeCanvas [attr.aria-label]="'Barcode ' + variant.barcode"></canvas>
+        <small>
+          @if (optionsForm.controls.includeSku.value) {
+            {{ variant.sku || '' }}
+          }
+          @if (optionsForm.controls.includePrice.value) {
+            {{ optionsForm.controls.includeSku.value && variant.sku ? ' | ' : '' }}Rs {{ (variant.effectivePrice?.sellingPrice ?? variant.price.sellingPrice).toFixed(2) }}
+          }
+        </small>
+      </article>
+    }
+  </div>
+
+  <div class="barcode-labels__actions">
+    <gom-lib-button
+      type="button"
+      variant="secondary"
+      [disabled]="busy() || !printableVariants().length"
+      (buttonClick)="print()"
+    >
+      <i class="ri-printer-line" aria-hidden="true"></i>
+      Print
+    </gom-lib-button>
+    <gom-lib-button
+      type="button"
+      variant="primary"
+      [disabled]="downloading() || !printableVariants().length"
+      (buttonClick)="downloadPdf()"
+    >
+      <i class="ri-file-download-line" aria-hidden="true"></i>
+      {{ downloading() ? 'Creating PDF...' : 'Download PDF' }}
+    </gom-lib-button>
+  </div>
+</section>

@@ -28,6 +28,33 @@
   gap: 0.75rem;
 }
 
+.attribute-behavior {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--gom-border-color, #e2e8f0);
+  border-radius: 0.75rem;
+}
+
+.attribute-behavior__title,
+.attribute-behavior__hint,
+.attribute-behavior__row p {
+  margin: 0;
+}
+
+.attribute-behavior__hint,
+.attribute-behavior__row p {
+  font-size: 0.8125rem;
+  opacity: 0.75;
+}
+
+.attribute-behavior__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
 @media (max-width: 768px) {
   .master-page__header {
     flex-wrap: nowrap;

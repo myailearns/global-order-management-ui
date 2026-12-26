@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, from, map, reduce } from 'rxjs';
+import { concatMap } from 'rxjs/operators';
 
 import { environment } from '../../../../environments/environment';
 import { AuthSessionService } from '../../../core/auth/auth-session.service';
@@ -39,6 +40,7 @@ export interface Group {
   _id: string;
   name: string;
   description?: string;
+  barcodeValueSourceOverride?: 'VENBUZ_GENERATED' | 'SKU' | 'MANUAL' | null;
   categoryId?: string;
   groupType?: 'MEASURED' | 'ATTRIBUTE' | 'HYBRID';
   fieldGroupId?: string;
@@ -93,6 +95,8 @@ export interface Variant {
   tenantId?: string;
   groupId: string;
   name: string;
+  sku?: string | null;
+  barcode?: string | null;
   itemType: 'INDIVIDUAL' | 'PACK';
   quantity: number;
   unitId: string;
@@ -137,6 +141,8 @@ export interface CreateVariantsPayload {
   groupId: string;
   variants: Array<{
     name?: string;
+    sku?: string;
+    barcode?: string;
     itemType?: 'INDIVIDUAL' | 'PACK';
     quantity: number;
     unitId: string;
@@ -163,6 +169,8 @@ export interface CreateVariantsPayload {
 
 export interface UpdateVariantPayload {
   name?: string;
+  sku?: string | null;
+  barcode?: string | null;
   itemType?: 'INDIVIDUAL' | 'PACK';
   quantity: number;
   unitId: string;
@@ -219,6 +227,38 @@ export interface ManualPriceUpdateResult {
   historyCount?: number;
   adjustmentType?: 'AMOUNT' | 'PERCENT';
   adjustmentValue?: number;
+}
+
+export interface BarcodeGenerationResult {
+  results: Array<{
+    status: 'GENERATED' | 'REGENERATED' | 'SKIPPED';
+    reason?: string;
+    variant: Variant;
+  }>;
+  generated: number;
+  skipped: number;
+}
+
+export interface BarcodeMutationResult {
+  status: 'GENERATED' | 'REGENERATED' | 'SKIPPED';
+  reason?: string;
+  variant: Variant;
+}
+
+export interface SkuGenerationResult {
+  results: Array<{
+    status: 'GENERATED' | 'REGENERATED' | 'SKIPPED';
+    reason?: string;
+    variant: Variant;
+  }>;
+  generated: number;
+  skipped: number;
+}
+
+export interface SkuMutationResult {
+  status: 'GENERATED' | 'REGENERATED' | 'SKIPPED';
+  reason?: string;
+  variant: Variant;
 }
 
 @Injectable({
@@ -279,8 +319,99 @@ export class VariantsService {
     return this.http.post<ApiSuccess<Variant[]>>(this.variantsUrl, payload, { headers: this.tenantHeaders });
   }
 
+  createVariantsInBatches(
+    groupId: string,
+    variants: CreateVariantsPayload['variants'],
+    batchSize = 10,
+  ): Observable<Variant[]> {
+    const batches: CreateVariantsPayload['variants'][] = [];
+    for (let index = 0; index < variants.length; index += batchSize) {
+      batches.push(variants.slice(index, index + batchSize));
+    }
+
+    if (!batches.length) {
+      return from([] as Variant[]).pipe(reduce((acc, item) => [...acc, item], [] as Variant[]));
+    }
+
+    return from(batches).pipe(
+      concatMap((batch) => this.createVariants({ groupId, variants: batch }).pipe(
+        map((response) => response.data || []),
+      )),
+      reduce((all, batchResult) => [...all, ...batchResult], [] as Variant[]),
+    );
+  }
+
   updateVariant(id: string, payload: UpdateVariantPayload): Observable<ApiSuccess<Variant>> {
     return this.http.put<ApiSuccess<Variant>>(`${this.variantsUrl}/${id}`, payload, { headers: this.tenantHeaders });
+  }
+
+  generateVariantBarcode(variantId: string): Observable<ApiSuccess<BarcodeGenerationResult>> {
+    return this.http.post<ApiSuccess<BarcodeGenerationResult>>(
+      `${environment.apiBaseUrl}/settings/barcode/variants/${variantId}/generate`,
+      {},
+      { headers: this.tenantHeaders }
+    );
+  }
+
+  generateVariantBarcodes(payload: {
+    variantIds?: string[];
+    groupId?: string;
+  }): Observable<ApiSuccess<BarcodeGenerationResult>> {
+    if (payload.groupId) {
+      return this.http.post<ApiSuccess<BarcodeGenerationResult>>(
+        `${environment.apiBaseUrl}/settings/barcode/groups/${payload.groupId}/generate-missing`,
+        {},
+        { headers: this.tenantHeaders }
+      );
+    }
+
+    return this.http.post<ApiSuccess<BarcodeGenerationResult>>(
+      `${environment.apiBaseUrl}/settings/barcode/variants/generate-selected`,
+      { variantIds: payload.variantIds || [] },
+      { headers: this.tenantHeaders }
+    );
+  }
+
+  regenerateVariantBarcode(variantId: string): Observable<ApiSuccess<BarcodeMutationResult>> {
+    return this.http.post<ApiSuccess<BarcodeMutationResult>>(
+      `${environment.apiBaseUrl}/settings/barcode/variants/${variantId}/regenerate`,
+      { confirm: true },
+      { headers: this.tenantHeaders }
+    );
+  }
+
+  generateVariantSku(variantId: string): Observable<ApiSuccess<SkuGenerationResult>> {
+    return this.http.post<ApiSuccess<SkuGenerationResult>>(
+      `${environment.apiBaseUrl}/settings/sku/variants/${variantId}/generate`,
+      {},
+      { headers: this.tenantHeaders }
+    );
+  }
+
+  generateVariantSkus(payload: {
+    variantIds?: string[];
+    groupId?: string;
+  }): Observable<ApiSuccess<SkuGenerationResult>> {
+    if (payload.groupId) {
+      return this.http.post<ApiSuccess<SkuGenerationResult>>(
+        `${environment.apiBaseUrl}/settings/sku/groups/${payload.groupId}/generate-missing`,
+        {},
+        { headers: this.tenantHeaders }
+      );
+    }
+    return this.http.post<ApiSuccess<SkuGenerationResult>>(
+      `${environment.apiBaseUrl}/settings/sku/variants/generate-selected`,
+      { variantIds: payload.variantIds || [] },
+      { headers: this.tenantHeaders }
+    );
+  }
+
+  regenerateVariantSku(variantId: string): Observable<ApiSuccess<SkuMutationResult>> {
+    return this.http.post<ApiSuccess<SkuMutationResult>>(
+      `${environment.apiBaseUrl}/settings/sku/variants/${variantId}/regenerate`,
+      { confirm: true },
+      { headers: this.tenantHeaders }
+    );
   }
 
   deleteVariant(id: string): Observable<ApiSuccess<{ id: string; unmappedFromCollections?: number }>> {

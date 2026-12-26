@@ -103,6 +103,12 @@ export interface CostingMethodConfig {
 export interface StockHistoryEntry {
   _id: string;
   groupId: string;
+  vendorId?: string | null;
+  vendor?: {
+    _id: string;
+    name: string;
+    status: 'ACTIVE' | 'INACTIVE';
+  } | null;
   movementType: StockMovementType;
   quantity: number;
   convertedQuantityInBase: number;
@@ -162,6 +168,7 @@ export interface GroupPricingHistoryEntry {
 
 export interface AddStockPayload {
   groupId: string;
+  vendorId?: string;
   quantity: number;
   unitId: string;
   variantId?: string;
@@ -191,6 +198,7 @@ export interface AdjustStockPayload {
 export interface UpdateStockPayload {
   quantity: number;
   unitId: string;
+  vendorId?: string;
   correctionReason?: CorrectionReasonType;
   notes?: string;
 }
@@ -210,6 +218,11 @@ export interface VariantStockInfo {
   quantity: number;
   convertedQuantity: number;
   unit: { _id: string; name: string; symbol: string } | null;
+  vendor: {
+    _id: string;
+    name: string;
+    status: 'ACTIVE' | 'INACTIVE';
+  } | null;
   onHand: number;
   reserved: number;
   available: number;
